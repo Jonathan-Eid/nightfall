@@ -113,6 +113,7 @@ var _startup_ready: bool = false
 var _is_using_hands: bool = false
 var tracking_labels: Array = ["Off", "Hands", "Off", "UI Only"] # 2: retired head-tracking setting
 var _hand_menu_pressed: bool = false
+var _by_button_was: bool = false
 
 # OS/runtime controller render models (2026-08-25, see the archived
 # docs/archive/plans/gles-quest-projectionless.md plan's
@@ -2790,10 +2791,22 @@ func _process_hand_tracking(_delta):
 func _process_button_input():
 	if not is_xr_active:
 		return
+	# The top button (B on the right controller, Y on the left) always toggles
+	# the settings menu, independent of the shortcut poll's hands/mapper
+	# gating and held-button debounce.
+	var by_now := false
+	for hand in [left_hand, right_hand]:
+		if hand != null and hand.is_button_pressed("by_button"):
+			by_now = true
+	if by_now and not _by_button_was:
+		_toggle_ui()
+	_by_button_was = by_now
 	var side: String = xr_interaction._active_hand if controller_mapper and controller_mapper.effective_primary_hand() == ControllerMapper.PrimaryHand.AUTO else ("left" if controller_mapper and controller_mapper.effective_primary_hand() == ControllerMapper.PrimaryHand.LEFT else "right")
 	var hand = left_hand if side == "left" else right_hand
 	var other = right_hand if side == "left" else left_hand
-	var menu: bool = hand != null and hand.is_button_pressed("by_button")
+	# Menu duty sits with the direct by_button edge in this function; this
+	# poll must not also dispatch "menu" or one press toggles twice."""
+	var menu: bool = false
 	var keyboard: bool = hand != null and hand.is_button_pressed("ax_button")
 	var stick: bool = hand != null and hand.is_button_pressed("primary_click")
 	var other_stick: bool = other != null and other.is_button_pressed("primary_click")
@@ -3127,13 +3140,15 @@ func _toggle_ui():
 		_set_ui_position()
 		if (comp.in_use or pcvr_handover.menu_only) and composition_panels.has_ui():
 			composition_panels.show_ui(ui_panel_3d)
-			if RenderingServer.get_current_rendering_method() == "gl_compatibility":
-				ui_panel_3d.visible = true
-				var ui_material = ui_panel_3d.material_override as StandardMaterial3D
-				if ui_material:
-					ui_material.albedo_color = Color(1, 1, 1, 0.001)
-			else:
-				ui_panel_3d.visible = false
+			# Always render the overlay on its own quad (fully opaque): when
+			# composition is in use and the surface never composites the UI,
+			# a nearly-transparent quad leaves only the grab-bar icon visible.
+			ui_panel_3d.visible = true
+			var ui_material = ui_panel_3d.material_override as StandardMaterial3D
+			if ui_material:
+				ui_material.albedo_color = Color(1, 1, 1, 1)
+				var ui_tex = ui_viewport.get_texture()
+				ui_material.albedo_texture = ui_tex
 		else:
 			ui_panel_3d.visible = true
 			var ui_material = ui_panel_3d.material_override as StandardMaterial3D

@@ -49,6 +49,9 @@ const DEFAULT_MICROPHONE_ENABLED := false
 const DEFAULT_LANGUAGE := ""
 
 var h264_high_bitrate := false
+# Connector name the user picked in the Screens tab display switcher.
+# Empty = no explicit choice (host output_name default).
+var chosen_output_name := ""
 var extended_bitrate_limits := false:
 	set(value):
 		extended_bitrate_limits = value

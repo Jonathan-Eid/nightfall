@@ -327,8 +327,14 @@ func _adopt_launch_plan(host_id: int, screens: Dictionary, is_current: Callable 
 		main._log("[STREAM] No screen plan from the host; requesting the last known size")
 
 func _compute_capture_outputs() -> String:
+	# A single display chosen in the Screens tab always wins: exactly one
+	# output is named, so the host session is single-monitor and the portal
+	# backend can authorize it without a PC-side chooser.
+	var chosen := String(main.settings.chosen_output_name).strip_edges()
+	if not chosen.is_empty() and main.layout != null and main.layout.source == &"host_manifest":
+		return chosen
 	if not main.layout or main.layout.source != &"host_manifest":
-		return ""
+		return chosen
 	var labels: Array = []
 	for m in main.layout.enabled_monitors():
 		# Client-side-only virtual monitor placeholders (Monitors tab "Virtual"

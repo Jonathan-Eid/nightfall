@@ -6,6 +6,8 @@ const PCDisplaySwitch = preload("res://src/pc_display_switch.gd")
 var _pc_display_switch := PCDisplaySwitch.new()
 var _pc_display_btn: Button
 var _pc_display_busy := false
+var _display_switch_row: HBoxContainer
+
 
 var main: Node3D
 var _virtual_tab_target: VRScreen
@@ -672,6 +674,9 @@ func update_screen_sources() -> void:
 		main.settings_controller._clear_staged_preset_if_mismatched()
 		update_monitor_tab()
 
+func _build_display_switch_row() -> void:
+	_refresh_display_switch_row()
+
 func update_monitor_tab():
 	if not main._ui_apply_preset_btn:
 		return
@@ -697,6 +702,8 @@ func update_monitor_tab():
 	for card in _preset_row.get_children():
 		if card is Button:
 			card.disabled = not polaris
+	_build_display_switch_row()
+	_build_display_switch_row()
 
 func _cycle_monitors_btn():
 	var real_total = maxi(1, mini(main.settings_controller._real_monitor_count(), main.settings_controller.monitor_screen_capacity()))
@@ -715,6 +722,52 @@ func _cycle_virtual_btn():
 		n = 0
 	main.settings_controller.stage_virtual_count(n)
 	update_monitor_tab()
+
+func _refresh_display_switch_row() -> void:
+	if _display_switch_row == null:
+		_display_switch_row = HBoxContainer.new()
+		_display_switch_row.name = "DisplaySwitchRow"
+		_display_switch_row.add_theme_constant_override("separation", 12)
+		_display_switch_row.alignment = BoxContainer.ALIGNMENT_CENTER
+		_display_switch_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_tab_monitors.add_child(_display_switch_row)
+	for c in _display_switch_row.get_children():
+		_display_switch_row.remove_child(c)
+		c.queue_free()
+	# Stream exactly one display at a time from the Screens tab. Exactly one
+	# output is then named, so the host session is single-monitor and the
+	# portal authorizes it without a PC-side chooser.
+	var switch_label := Label.new()
+	switch_label.text = "Stream display:"
+	switch_label.add_theme_font_size_override("font_size", 20)
+	switch_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_display_switch_row.add_child(switch_label)
+	# The PC's display names come from the host manifest once the stream has
+	# connected; until then fall back to the three physical outputs this
+	# setup offers, matching the Halley portal authorization allowlist.
+	var names: Array = []
+	if main.layout != null:
+		for monitor in main.layout.monitors.duplicate():
+			if monitor.hint.get("virtual", false) or not monitor.capturable:
+				continue
+			var name := monitor.label if not monitor.label.is_empty() else String(monitor.id)
+			if not names.has(name):
+				names.append(name)
+	if names.is_empty():
+		names = ["DP-3", "eDP-1", "HDMI-A-1"]
+	for name in names:
+		var btn := make_action_btn(name)
+		btn.name = "SwitchDisplay_%s" % name
+		btn.tooltip_text = "Stream exactly this display (no PC approval needed)."
+		btn.pressed.connect(_on_switch_display.bind(StringName(name)))
+		_display_switch_row.add_child(btn)
+
+func _on_switch_display(monitor_id: StringName) -> void:
+	if main.is_streaming:
+		main.settings_controller.select_single_output(monitor_id)
+	else:
+		main._staged_physical_count = 1
+		main.settings_controller._monitor_selection_override = []
 
 func _on_apply_preset_pressed():
 	main.settings_controller.apply_staged_monitor_config()
@@ -780,6 +833,7 @@ func _build_preset_card(preset: Dictionary, is_selected: bool) -> Button:
 		if _layout_popup: _layout_popup.hide()
 		main.settings_controller.select_monitor_preset(StringName(id))
 		_refresh_preset_row()
+		_build_display_switch_row()
 	)
 	return card
 
@@ -1596,6 +1650,7 @@ func build_ui():
 	legacy_monitors.visible = true
 	legacy_monitors.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_tab_monitors.add_child(legacy_monitors)
+	_build_display_switch_row()
 
 	var mon_row1 = HBoxContainer.new()
 	mon_row1.name = "MonRow1"

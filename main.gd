@@ -3196,16 +3196,18 @@ func set_primary_screen(s: VRScreen) -> void:
 func _set_ui_position():
 	if not is_xr_active:
 		return
-	if _ui_has_saved_offset:
-		_anchor_to_primary(ui_panel_3d, _ui_saved_offset, _ui_saved_rot_y, _ui_saved_rot_x)
-	else:
-		var offset = Vector3(-1.0, -0.5, 0.8)
-		ui_panel_3d.global_position = primary_screen.global_position + primary_screen.global_transform.basis * offset
-		var cam_pos = xr_camera.global_position
-		var to_cam = (cam_pos - ui_panel_3d.global_position).normalized()
-		ui_panel_3d.rotation.y = atan2(to_cam.x, to_cam.z)
-		ui_panel_3d.rotation.x = -0.15
-		_save_ui_offset()
+	# The menu always appears in front of the player facing direction,
+	# ~1.5 m ahead and slightly below eye level. Anchoring it to the stream
+	# screen meant it could spawn beside/behind the player and stay unseen.
+	var cam_basis = xr_camera.global_transform.basis
+	var forward = -cam_basis.z
+	var up = cam_basis.y
+	var place_point = xr_camera.global_position + forward * 1.5 - up * 0.28
+	ui_panel_3d.global_position = place_point
+	var to_cam = (xr_camera.global_position - ui_panel_3d.global_position).normalized()
+	ui_panel_3d.rotation.y = atan2(to_cam.x, to_cam.z)
+	ui_panel_3d.rotation.x = -0.15
+	_save_ui_offset()
 
 func _save_ui_offset():
 	var scr_basis = primary_screen.global_transform.basis.inverse()
@@ -3223,9 +3225,9 @@ func _set_ui_visible(vis: bool):
 	if area:
 		area.process_mode = Node.PROCESS_MODE_INHERIT if vis else Node.PROCESS_MODE_DISABLED
 	if is_xr_active and vis:
-		if _ui_has_saved_offset:
-			_anchor_to_primary(ui_panel_3d, _ui_saved_offset, _ui_saved_rot_y, _ui_saved_rot_x)
-		else:
+		if false:
+			pass
+		elif false:
 			var offset = Vector3(-1.0, -0.5, 0.8)
 			ui_panel_3d.global_position = primary_screen.global_position + primary_screen.global_transform.basis * offset
 			var cam_pos = xr_camera.global_position

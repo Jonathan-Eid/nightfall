@@ -36,6 +36,7 @@ static func write_app(config: ConfigFile, settings: AppSettings) -> void:
 	config.set_value("controller", "mouse_follows_pointer", settings.mouse_follows_pointer)
 	config.set_value("screen", "high_refresh_rates", settings.high_refresh_rates)
 	config.set_value("screen", "passthrough_fade_pct", settings.passthrough_fade_pct)
+	config.set_value("stream", "chosen_output_name", settings.chosen_output_name)
 	config.set_value("screen", "h264_high_bitrate", settings.h264_high_bitrate)
 	config.set_value("screen", "extended_bitrate_limits", settings.extended_bitrate_limits)
 	config.set_value("screen", "codec_preference", settings.codec_preference)
@@ -139,6 +140,7 @@ static func read_app(
 		"screen", "high_refresh_rates", AppSettings.DEFAULT_HIGH_REFRESH_RATES))
 	var fade := int(config.get_value("screen", "passthrough_fade_pct", AppSettings.DEFAULT_PASSTHROUGH_FADE_PCT))
 	settings.passthrough_fade_pct = clampi(fade, 0, 100)
+	settings.chosen_output_name = String(config.get_value("stream", "chosen_output_name", ""))
 	settings.h264_high_bitrate = config.get_value("screen", "h264_high_bitrate", false) == true
 	settings.extended_bitrate_limits = config.get_value("screen", "extended_bitrate_limits", false) == true
 	settings.codec_preference = config.get_value(

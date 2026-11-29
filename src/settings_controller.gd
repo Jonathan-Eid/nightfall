@@ -2814,6 +2814,25 @@ func reflow_grid_screens():
 # new set, and finish_pending_monitor_apply() (called from there) finishes the
 # job - adding virtual placeholders (never reported by any real manifest) and
 # positioning every screen per the staged preset.
+# Stream one specific output by connector name. The chosen name is persisted
+# (main.settings.chosen_output_name) and used as capture_outputs on the next
+# launch, so the host session is single-output and the portal backend opens
+# it without a PC-side chooser. A best-effort layout override runs only when
+# the host manifest already names this output.
+func select_single_output(connector: StringName) -> void:
+	var name := String(connector).strip_edges()
+	if name.is_empty():
+		return
+	main.settings.chosen_output_name = name
+	main.state_manager.save_app_state()
+	for monitor in main.layout.monitors.duplicate():
+		if not monitor.hint.get("virtual", false) and monitor.label == name:
+			_monitor_selection_override = [monitor.id]
+			break
+	if main.is_streaming:
+		apply_staged_monitor_config(true)
+		_schedule_stream_restart()
+
 func apply_staged_monitor_config(preserve_current: bool = false):
 	var target = _build_staged_layout(preserve_current)
 	if target == null:

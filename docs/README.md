@@ -41,6 +41,7 @@ as outstanding.
 
 - [Install a tagged Nightfall APK on Quest](guides/install-tagged-apk.md)
 - [Controls, browser input and clipboard sharing](guides/controls.md)
+- [Swipe keyboard, corrections, and the FUTO USB preview](guides/gesture-keyboard.md)
 
 - [Screen crop, colour key and placement](guides/screen-display-options.md)
 - [Meteor managed-host releases](guides/meteor-host-releases.md)

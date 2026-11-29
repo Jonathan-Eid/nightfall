@@ -20,6 +20,29 @@ var _ctrl_on: bool = false
 var _alt_on: bool = false
 var _caps_on: bool = false
 
+const SwipeStroke = preload("res://src/keyboard_swipe.gd")
+const SWIPE_PRIMARY := 1
+const SWIPE_SECONDARY := 2
+var _swipe := SwipeStroke.new()
+var _swipe_owner := 0
+var _swipe_enabled := true
+var _swipe_browser: RefCounted
+var _swipe_streaming := false
+var _swipe_toggle: Button
+var _swipe_hint: Label
+var _swipe_trail: Line2D
+var _swipe_bounds: Rect2
+var _futo_request: HTTPRequest
+var _futo_keys: Array = []
+const LEARN_LIMIT := 128
+const CORRECTION_MSEC := 5500
+var _learn_path := "user://nightfall-swipe-learning-v1.json"
+var _learned_swipes: Array[Dictionary] = []
+var _swipe_choices: Array[Button] = []
+var _swipe_reset: Button
+var _replacement: Dictionary = {}
+const FUTO_URL := "http://127.0.0.1:47951/decode"
+
 const SHORTCUT_COPY := -100
 const SHORTCUT_PASTE := -101
 const SHORTCUT_CUT := -102
@@ -87,6 +110,7 @@ func build():
 
 	_build_keys()
 	_build_trackpad()
+	_build_swipe_controls()
 
 	_setup_grab_bar(viewport, 38, -79, -37, 19)
 	_setup_mesh("KBPanel")
@@ -244,6 +268,326 @@ func _make_key_style(bg: Color, border: Color) -> StyleBoxFlat:
 	s.set_content_margin_all(4)
 	return s
 
+func _build_swipe_controls() -> void:
+	var centers := {}
+	for key in _key_data:
+		if key.key >= KEY_A and key.key <= KEY_Z:
+			var rect: Rect2 = key.btn.get_rect()
+			_swipe_bounds = rect if centers.is_empty() else _swipe_bounds.merge(rect)
+			centers[key.key] = rect.get_center()
+	var pitch := Vector2(centers[KEY_Q]).distance_to(centers[KEY_W])
+	_swipe_bounds = _swipe_bounds.grow(pitch * 0.16)
+	_swipe.setup(centers, pitch)
+	if OS.has_feature("android"):
+		for code in range(KEY_A, KEY_Z + 1):
+			_futo_keys.append(_futo_point(centers[code]))
+		_futo_request = HTTPRequest.new()
+		_futo_request.timeout = 0.45
+		_futo_request.body_size_limit = 2048
+		add_child(_futo_request)
+
+	_swipe_trail = Line2D.new()
+	_swipe_trail.width = 10
+	_swipe_trail.default_color = Color(0.28, 0.79, 1.0, 0.88)
+	_swipe_trail.joint_mode = Line2D.LINE_JOINT_ROUND
+	_swipe_trail.begin_cap_mode = Line2D.LINE_CAP_ROUND
+	_swipe_trail.end_cap_mode = Line2D.LINE_CAP_ROUND
+	_swipe_trail.antialiased = true
+	_kb_root.add_child(_swipe_trail)
+
+	_swipe_toggle = Button.new()
+	_swipe_toggle.position = Vector2(26, 569)
+	_swipe_toggle.size = Vector2(188, 43)
+	_swipe_toggle.add_theme_font_size_override("font_size", 24)
+	_swipe_toggle.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_kb_root.add_child(_swipe_toggle)
+	_swipe_hint = Label.new()
+	_swipe_hint.position = Vector2(232, 569)
+	_swipe_hint.size = Vector2(1335, 43)
+	_swipe_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_swipe_hint.add_theme_font_size_override("font_size", 26)
+	_swipe_hint.add_theme_color_override("font_color", Color(0.64, 0.83, 0.98))
+	_kb_root.add_child(_swipe_hint)
+	for i in range(3):
+		var button := _swipe_footer_button(Vector2(245 + 373 * i, 569), 346)
+		button.hide()
+		if i == 0:
+			button.add_theme_stylebox_override("normal", _make_key_style(Color(0.19, 0.32, 0.46), Color.TRANSPARENT))
+		_swipe_choices.append(button)
+	_swipe_reset = _swipe_footer_button(Vector2(1371, 569), 240)
+	_swipe_reset.text = tr("Reset swipe learning")
+	_load_swipe_learning()
+	_update_swipe_hint()
+
+func _swipe_footer_button(at: Vector2, width: int) -> Button:
+	var button := Button.new()
+	button.position = at
+	button.size = Vector2(width, 43)
+	button.add_theme_font_size_override("font_size", 24)
+	button.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_kb_root.add_child(button)
+	return button
+
+func _update_swipe_hint(message := "") -> void:
+	if not _swipe_hint:
+		return
+	_swipe_hint.visible = _replacement.is_empty()
+	_swipe_toggle.text = tr("Swipe: On") if _swipe_enabled else tr("Swipe: Off")
+	_swipe_hint.text = message if not message.is_empty() else (
+		(tr("Hold trigger and trace a word · Powered by FUTO Swipe") if _futo_request else tr("Hold trigger and trace a word · English")) if _swipe_enabled else tr("Tap letters to type"))
+
+func _try_swipe_press(owner: int, key_code: int, pixel_pos: Vector2) -> bool:
+	_cancel_futo()
+	if _swipe_owner != 0:
+		return true
+	for i in range(_swipe_choices.size()):
+		if _swipe_choices[i].visible and _swipe_choices[i].get_rect().has_point(pixel_pos):
+			_select_swipe_word(i)
+			return true
+	invalidate_swipe_replacement()
+	if _swipe_reset and _swipe_reset.get_rect().has_point(pixel_pos):
+		_reset_swipe_learning()
+		_update_swipe_hint(tr("Swipe learning reset"))
+		return true
+	if _swipe_toggle and _swipe_toggle.get_rect().has_point(pixel_pos):
+		_swipe_enabled = not _swipe_enabled
+		_update_swipe_hint()
+		return true
+	if not _swipe_enabled or key_code < KEY_A or key_code > KEY_Z or _ctrl_on or _alt_on \
+			or _held_keys.has(KEY_META) or _held_keys_secondary.has(KEY_META):
+		return false
+	if (_held_keys.keys().any(func(key): return not _modifier_is_latched(key))
+			or _held_keys_secondary.keys().any(func(key): return not _modifier_is_latched(key))):
+		return false
+	var browser := _focused_browser()
+	if not (browser and browser.active) and not main.is_streaming:
+		return false
+	_swipe_owner = owner
+	_swipe_browser = browser
+	_swipe_streaming = main.is_streaming
+	_swipe.begin(key_code, pixel_pos)
+	_update_swipe_hint()
+	return true
+
+func owns_swipe(owner: int) -> bool:
+	return _swipe_owner == owner
+
+func cancel_swipe() -> void:
+	if _swipe_owner == 0:
+		return
+	_swipe_owner = 0
+	_swipe_browser = null
+	_swipe.clear()
+	_swipe_trail.clear_points()
+	_update_swipe_hint()
+
+func update_swipe(owner: int, pixel_pos: Vector2, pressed: bool) -> void:
+	if not owns_swipe(owner):
+		return
+	if not visible or _swipe_browser != _focused_browser() or _swipe_streaming != main.is_streaming:
+		cancel_swipe()
+		return
+	if not _swipe_bounds.has_point(pixel_pos):
+		# Keep pointer ownership until release, but never type when it ends
+		# off the alphabet (including outside the keyboard or over the trackpad).
+		if not pressed:
+			cancel_swipe()
+		return
+	_swipe.add_point(pixel_pos, not pressed)
+	if pressed:
+		if _swipe.moved:
+			_swipe_trail.points = _swipe.points
+		return
+	var start_key := _swipe.start_key
+	var was_swipe := _swipe.moved
+	if was_swipe and _futo_request:
+		var points: Array = []
+		for point in _swipe.points:
+			points.append(_futo_point(point))
+		var stroke := _swipe.duplicate_stroke()
+		var browser := _swipe_browser
+		var streaming := _swipe_streaming
+		cancel_swipe()
+		_request_futo(points, stroke, browser, streaming)
+		return
+	var candidates: Array = _swipe.match_words() if was_swipe else []
+	var shape := _swipe.points.duplicate()
+	cancel_swipe()
+	if not was_swipe:
+		_send_key(start_key, 3)
+		_send_key(start_key, 4)
+	else:
+		_commit_candidates(candidates, shape)
+
+func _futo_point(point: Vector2) -> Array:
+	var relative := (point - _swipe_bounds.position) / _swipe_bounds.size
+	return [0.03 + 0.94 * relative.x, 0.28 + 0.66 * relative.y]
+
+var _futo_callback := Callable()
+
+func _cancel_futo() -> void:
+	if _futo_request and _futo_callback.is_valid():
+		_futo_request.cancel_request()
+		if _futo_request.request_completed.is_connected(_futo_callback):
+			_futo_request.request_completed.disconnect(_futo_callback)
+		_futo_callback = Callable()
+
+func _request_futo(points: Array, stroke: RefCounted, browser: RefCounted, streaming: bool) -> void:
+	_cancel_futo()
+	_futo_callback = _finish_futo.bind(stroke, browser, streaming)
+	_futo_request.request_completed.connect(_futo_callback, CONNECT_ONE_SHOT)
+	var payload := JSON.stringify({"points": points, "keys": _futo_keys})
+	if _futo_request.request(FUTO_URL, ["Content-Type: application/json"], HTTPClient.METHOD_POST, payload) != OK:
+		_cancel_futo()
+		_commit_candidates(_swipe.match_snapshot(stroke), stroke.points)
+
+func _finish_futo(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray, stroke: RefCounted, browser: RefCounted, streaming: bool) -> void:
+	_futo_callback = Callable()
+	if not visible or browser != _focused_browser() or streaming != main.is_streaming:
+		return
+	var candidates: Array = []
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200:
+		var reply = JSON.parse_string(body.get_string_from_utf8())
+		if reply is Dictionary and reply.get("words") is Array:
+			candidates = reply.words
+	if candidates.is_empty():
+		candidates = _swipe.match_snapshot(stroke)
+	_commit_candidates(candidates, stroke.points)
+
+func _valid_swipe_word(word: String) -> bool:
+	if word.length() < 2 or word.length() > 18:
+		return false
+	for i in range(word.length()):
+		if word.unicode_at(i) < 97 or word.unicode_at(i) > 122:
+			return false
+	return true
+
+func _target_ready() -> bool:
+	var browser := _focused_browser()
+	return (browser != null and browser.active) or (main.is_streaming and not main.input_handler.desktop_input_blocked())
+
+func _commit_candidates(raw: Array, path: PackedVector2Array) -> void:
+	invalidate_swipe_replacement()
+	if not visible or not _target_ready():
+		return
+	var words: Array[String] = []
+	for candidate in raw:
+		if candidate is String and _valid_swipe_word(candidate) and not words.has(candidate):
+			words.append(candidate)
+			if words.size() >= 3:
+				break
+	if words.is_empty():
+		_update_swipe_hint(tr("No match · try again or tap the letters"))
+		return
+	var shape := _swipe.learning_shape(path)
+	var learned := _personal_choice(words, shape)
+	if not learned.is_empty():
+		words.erase(learned)
+		words.push_front(learned)
+	_type_swipe_word(words[0])
+	if not _shift_on and not _alt_on and not _ctrl_on:
+		_replacement = {"words": words, "shape": shape, "browser": _focused_browser(),
+			"streaming": main.is_streaming, "expires": Time.get_ticks_msec() + CORRECTION_MSEC}
+		for i in range(words.size()):
+			_swipe_choices[i].text = words[i]
+			_swipe_choices[i].show()
+		_update_swipe_hint()
+	else:
+		_update_swipe_hint(words[0])
+
+func _type_swipe_word(word: String) -> void:
+	for i in range(word.length()):
+		_tap_swipe_key(KEY_A + word.unicode_at(i) - 97)
+	_tap_swipe_key(KEY_SPACE)
+
+func _tap_swipe_key(code: int) -> void:
+	_send_key(code, 3)
+	_send_key(code, 4)
+
+func _can_replace_swipe() -> bool:
+	return not _replacement.is_empty() and visible and _target_ready() and \
+		_replacement.browser == _focused_browser() and _replacement.streaming == main.is_streaming and \
+		Time.get_ticks_msec() < int(_replacement.expires) and not (_ctrl_on or _alt_on or _shift_on)
+
+func invalidate_swipe_replacement() -> void:
+	if _replacement.is_empty():
+		return
+	_replacement.clear()
+	for button in _swipe_choices:
+		button.hide()
+	_update_swipe_hint()
+
+func cancel_swipe_input() -> void:
+	_cancel_futo()
+	cancel_swipe()
+	invalidate_swipe_replacement()
+
+func _select_swipe_word(index: int) -> void:
+	if not _can_replace_swipe() or index < 0 or index >= _replacement.words.size():
+		invalidate_swipe_replacement()
+		return
+	var removed: String = _replacement.words[0]
+	var chosen: String = _replacement.words[index]
+	var shape: PackedVector2Array = _replacement.shape
+	invalidate_swipe_replacement()
+	if index > 0:
+		for _step in range(removed.length() + 1):
+			_tap_swipe_key(KEY_BACKSPACE)
+		_type_swipe_word(chosen)
+	_remember_swipe(chosen, shape)
+	_update_swipe_hint(chosen)
+
+func _personal_choice(words: Array[String], shape: PackedVector2Array) -> String:
+	if shape.is_empty():
+		return ""
+	var best_distance := 0.30 * 0.30
+	var best := ""
+	for sample in _learned_swipes:
+		if not words.has(sample.word) or sample.shape.size() != shape.size():
+			continue
+		var distance := 0.0
+		for i in range(shape.size()):
+			var old := Vector2(sample.shape[i][0], sample.shape[i][1])
+			distance += old.distance_squared_to(shape[i])
+		distance /= shape.size()
+		if distance <= best_distance:
+			best_distance = distance
+			best = sample.word
+	return best
+
+func _remember_swipe(word: String, shape: PackedVector2Array) -> void:
+	if shape.is_empty():
+		return
+	var points: Array = []
+	for pt in shape:
+		points.append([pt.x, pt.y])
+	_learned_swipes.append({"word": word, "shape": points})
+	if _learned_swipes.size() > LEARN_LIMIT:
+		_learned_swipes.pop_front()
+	var file := FileAccess.open(_learn_path, FileAccess.WRITE)
+	if file:
+		file.store_string(JSON.stringify(_learned_swipes))
+
+func _load_swipe_learning() -> void:
+	var file := FileAccess.open(_learn_path, FileAccess.READ)
+	if not file or file.get_length() > 262144:
+		return
+	var entries = JSON.parse_string(file.get_as_text())
+	if not entries is Array:
+		return
+	for entry in entries.slice(-LEARN_LIMIT):
+		if not entry is Dictionary or not entry.get("word") is String or not entry.get("shape") is Array:
+			continue
+		if not _valid_swipe_word(entry.word) or entry.shape.size() != SwipeStroke.SAMPLES:
+			continue
+		if entry.shape.all(func(pt): return pt is Array and pt.size() == 2 and (pt[0] is float or pt[0] is int) and (pt[1] is float or pt[1] is int)):
+			_learned_swipes.append(entry)
+
+func _reset_swipe_learning() -> void:
+	_learned_swipes.clear()
+	if FileAccess.file_exists(_learn_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_learn_path))
+
 func handle_pointer(pixel_pos: Vector2, clicking: bool, was_clicking: bool, hand: XRController3D = null):
 	if not visible:
 		if _primary_hover_key != -1:
@@ -255,6 +599,12 @@ func handle_pointer(pixel_pos: Vector2, clicking: bool, was_clicking: bool, hand
 	if new_key != _primary_hover_key:
 		_primary_hover_key = new_key
 		_apply_hover_states()
+
+	if owns_swipe(SWIPE_PRIMARY):
+		update_swipe(SWIPE_PRIMARY, pixel_pos, clicking)
+		return
+	if clicking and not was_clicking and _try_swipe_press(SWIPE_PRIMARY, new_key, pixel_pos):
+		return
 
 	if pixel_pos.x >= _kb_width:
 		if clicking and not was_clicking and not trackpad_active:
@@ -294,6 +644,12 @@ func handle_pointer(pixel_pos: Vector2, clicking: bool, was_clicking: bool, hand
 func handle_secondary_key(pixel_pos: Vector2, pressed: bool):
 	if not visible:
 		return
+	if owns_swipe(SWIPE_SECONDARY):
+		update_swipe(SWIPE_SECONDARY, pixel_pos, pressed)
+		return
+	var key_code = _key_from_pos(pixel_pos)
+	if pressed and _try_swipe_press(SWIPE_SECONDARY, key_code, pixel_pos):
+		return
 	var ev = InputEventMouseButton.new()
 	ev.position = pixel_pos
 	ev.global_position = pixel_pos
@@ -308,7 +664,6 @@ func handle_secondary_key(pixel_pos: Vector2, pressed: bool):
 		return
 	if pixel_pos.x >= _kb_width:
 		return
-	var key_code = _key_from_pos(pixel_pos)
 	if key_code == -1:
 		return
 	if SHORTCUT_CHORDS.has(key_code):
@@ -359,6 +714,8 @@ func _update_tp_hint():
 		_tp_hint_label.add_theme_color_override("font_color", Color(0.45, 0.45, 0.5, 0.4))
 
 func _process(_delta):
+	if not _replacement.is_empty() and not _can_replace_swipe():
+		invalidate_swipe_replacement()
 	if not is_visible_in_tree() or not main.is_streaming:
 		if trackpad_active:
 			_deactivate_trackpad()
@@ -442,16 +799,21 @@ func _key_from_pos(pixel_pos: Vector2) -> int:
 			return kd["key"]
 	return -1
 
-func _send_key(code: int, action: int) -> void:
+func _focused_browser() -> RefCounted:
 	var browser: RefCounted = main.get("browser_prototype")
 	if main.get("screen_sources") != null:
 		browser = main.screen_sources.focused_browser()
+	return browser
+
+func _send_key(code: int, action: int) -> void:
+	var browser := _focused_browser()
 	if browser and browser.active:
 		browser.key(code, action)
 	else:
 		main.input_handler.send_stream_key(code, action)
 
 func release_for_focus_loss() -> void:
+	cancel_swipe_input()
 	for code in _held_keys:
 		if int(code) >= 0: _send_key(code, 4)
 	for code in _held_keys_secondary:
@@ -572,5 +934,6 @@ func _place_default():
 	rotation.x = -PI / 4.0
 
 func _on_hide():
+	cancel_swipe_input()
 	_save_offset()
 	_deactivate_trackpad()

@@ -109,6 +109,9 @@ func populate_ui_buttons(buttons: Array):
 	_ui_button_states = buttons
 
 func cancel_transient_interactions(reason: String = "") -> void:
+	var keyboard: VirtualKeyboard = main.get("virtual_keyboard")
+	if keyboard:
+		keyboard.cancel_swipe_input()
 	_hide_tab_preview()
 	if main.get("placement_grid") != null: main.placement_grid.finish()
 	var ui = main.get("ui_controller")
@@ -243,6 +246,9 @@ func _get_hand_grasp_strength(tracker_name: String) -> float:
 
 func _update_active_hand():
 	if not main.is_xr_active:
+		return
+	var keyboard: VirtualKeyboard = main.get("virtual_keyboard")
+	if keyboard and (keyboard.owns_swipe(VirtualKeyboard.SWIPE_PRIMARY) or keyboard.owns_swipe(VirtualKeyboard.SWIPE_SECONDARY)):
 		return
 	if main._is_using_hands:
 		# A press owns its hand until release, even when the other hand pinches.
@@ -405,14 +411,38 @@ func _send_double_click_chord(active_raycast: RayCast3D) -> bool:
 		main.stream_backend.send_mouse_button_event(8, 1)
 	return true
 
+func _keyboard_hit_pixel(ray: RayCast3D, keyboard: VirtualKeyboard) -> Vector2:
+	if not keyboard.visible or not ray or not ray.is_colliding():
+		return Vector2(-1, -1)
+	var collider := ray.get_collider() as Node
+	if not collider or collider.get_parent() != keyboard.mesh_instance:
+		return Vector2(-1, -1)
+	var local := keyboard.mesh_instance.to_local(ray.get_collision_point())
+	return (Vector2(local.x, -local.y) / keyboard.mesh_size + Vector2(0.5, 0.5)) * Vector2(keyboard.viewport_size)
+
 func handle_pointer_interaction():
+	var keyboard: VirtualKeyboard = main.virtual_keyboard
 	if main.screen_sources != null and main.screen_sources.get("switching_tab") == true:
+		if keyboard: keyboard.cancel_swipe_input()
 		pointer_on_ui = false
 		return
 	_update_active_hand()
 	_update_on_screen_tracking()
 	_process_auto_primary(main.get_process_delta_time())
 	var active_raycast = get_active_raycast()
+	if keyboard and keyboard.owns_swipe(VirtualKeyboard.SWIPE_PRIMARY):
+		var held := _is_now_clicking()
+		var pixel := _keyboard_hit_pixel(active_raycast, keyboard)
+		pointer_on_ui = true
+		main.was_clicking = held
+		_trigger_was_pressed = held
+		_grip_was_pressed = _is_now_gripping()
+		if main.contact_dot:
+			main.contact_dot.visible = pixel.x >= 0.0
+			if main.contact_dot.visible:
+				main.contact_dot.global_position = active_raycast.get_collision_point() + active_raycast.get_collision_normal() * 0.025
+		keyboard.handle_pointer(pixel, held, true)
+		return
 	var hands_ui_only: bool = main.settings.tracking_mode == 3 or (main.input_handler and main.input_handler.hand_desktop_suspended())
 	if main._is_using_hands and hands_ui_only and active_raycast and active_raycast.is_colliding():
 		var target := PointerTarget.resolve(active_raycast.get_collider())
@@ -428,6 +458,12 @@ func handle_pointer_interaction():
 
 	var raw_clicking = _is_now_clicking()
 	var is_gripping = _is_now_gripping()
+	if keyboard and raw_clicking and not _trigger_was_pressed:
+		var keyboard_pixel := _keyboard_hit_pixel(active_raycast, keyboard)
+		if keyboard_pixel.x < 0.0 or _is_kb_grab_bar(keyboard_pixel):
+			keyboard.cancel_swipe_input()
+	if keyboard and is_gripping and not _grip_was_pressed:
+		keyboard.cancel_swipe_input()
 	var scrolling := _process_grip_scroll(active_raycast, raw_clicking, is_gripping)
 	if scrolling:
 		raw_clicking = false
@@ -840,15 +876,10 @@ func handle_pointer_interaction():
 					main.was_clicking = false
 			return
 
-		if main.virtual_keyboard and main.virtual_keyboard.visible and t.role == &"panel" and parent == main.virtual_keyboard.mesh_instance:
-			var hit_pos = main._get_steady_hit(active_raycast.get_collision_point())
-			var local_pos = main.virtual_keyboard.mesh_instance.to_local(hit_pos)
-			var half_w = main.virtual_keyboard.mesh_size.x / 2.0
-			var half_h = main.virtual_keyboard.mesh_size.y / 2.0
-			var nx = (local_pos.x / half_w + 1.0) / 2.0
-			var ny = 1.0 - (local_pos.y / half_h + 1.0) / 2.0
-			var pixel_pos = Vector2(nx * main.virtual_keyboard.viewport_size.x, ny * main.virtual_keyboard.viewport_size.y)
-
+		if keyboard and keyboard.visible and t.role == &"panel" and parent == keyboard.mesh_instance:
+			# Raw, unfiltered keyboard coordinates avoid rounding off swipe turns.
+			var hit_pos: Vector3 = active_raycast.get_collision_point()
+			var pixel_pos := _keyboard_hit_pixel(active_raycast, keyboard)
 			var is_kb_grab = _is_kb_grab_bar(pixel_pos)
 			if main.grabbed_node == main.virtual_keyboard:
 				main.set_comp_grab_bar_color(main.virtual_keyboard.viewport, Color(1, 1, 1, 0.8))
@@ -1193,10 +1224,25 @@ func _process_other_hand_ui():
 		_hide_other_hand_ui()
 		return
 	var other = "left" if _active_hand == "right" else "right"
-	if not controller_pose_valid(main.left_hand if other == "left" else main.right_hand):
+	var hand: XRController3D = main.left_hand if other == "left" else main.right_hand
+	if not controller_pose_valid(hand):
 		_hide_other_hand_ui()
 		return
 	var rc = _get_hand_raycast(other)
+	var keyboard: VirtualKeyboard = main.virtual_keyboard
+	if keyboard and keyboard.owns_swipe(VirtualKeyboard.SWIPE_SECONDARY):
+		var swipe_pixel := _keyboard_hit_pixel(rc, keyboard)
+		if hand.get_float("trigger") <= 0.5:
+			_end_secondary_press(swipe_pixel)
+		else:
+			keyboard.update_swipe(VirtualKeyboard.SWIPE_SECONDARY, swipe_pixel, true)
+		if swipe_pixel.x < 0.0 and hand.get_float("trigger") > 0.5:
+			# Hide the cursor without dropping the captured trigger press.
+			keyboard.handle_secondary_pointer(swipe_pixel)
+			if main.left_comp_cursor: main.left_comp_cursor.visible = false
+			if main.left_contact_dot: main.left_contact_dot.visible = false
+			main.composition_pointers.hide_secondary()
+			return
 	if not rc or not rc.is_colliding():
 		_hide_other_hand_ui()
 		return
@@ -1249,7 +1295,6 @@ func _process_other_hand_ui():
 		main.left_comp_cursor.visible = true
 	if panel != main.ui_panel_3d and main.virtual_keyboard:
 		main.virtual_keyboard.handle_secondary_pointer(pixel_pos)
-	var hand = main.left_hand if other == "left" else main.right_hand
 	if panel == main.ui_panel_3d and hand:
 		var motion = InputEventMouseMotion.new()
 		motion.position = pixel_pos
@@ -1258,6 +1303,8 @@ func _process_other_hand_ui():
 		wv.push_input(motion)
 	if hand and hand.get_float("trigger") > 0.5:
 		if not _other_hand_clicking:
+			if keyboard and parent != keyboard.mesh_instance:
+				keyboard.cancel_swipe_input()
 			_other_hand_clicking = true
 			_secondary_press_viewport = wv
 			_secondary_press_was_keyboard = (main.virtual_keyboard and parent == main.virtual_keyboard.mesh_instance)

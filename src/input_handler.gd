@@ -57,6 +57,9 @@ func _init(owner: Node3D):
 
 func handle_input(event: InputEvent):
 	if desktop_input_blocked(): return
+	if (event is InputEventKey and event.pressed) or (event is InputEventMouseButton and event.pressed and main.mouse_captured_by_stream):
+		var keyboard: VirtualKeyboard = main.get("virtual_keyboard")
+		if keyboard: keyboard.cancel_swipe_input()
 	# Physical desktop input takes priority without disabling hand menu access.
 	if (event is InputEventKey and event.pressed) or event is InputEventMouseMotion or event is InputEventMouseButton:
 		_last_desktop_input_msec = Time.get_ticks_msec()

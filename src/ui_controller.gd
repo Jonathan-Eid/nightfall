@@ -2,6 +2,10 @@ class_name UIController
 extends RefCounted
 const PCVRVideoSettings = preload("res://src/pcvr_stream_settings.gd")
 const PCVRTelemetry = preload("res://src/pcvr_stream_telemetry.gd")
+const PCDisplaySwitch = preload("res://src/pc_display_switch.gd")
+var _pc_display_switch := PCDisplaySwitch.new()
+var _pc_display_btn: Button
+var _pc_display_busy := false
 
 var main: Node3D
 var _virtual_tab_target: VRScreen
@@ -1127,6 +1131,8 @@ func switch_tab(tab: int):
 	if main._ui_disconnect_btn:
 		main._ui_disconnect_btn.visible = main.is_streaming or tab == PCVR_PAGE
 		main._ui_disconnect_btn.disabled = not main.is_streaming
+	if _pc_display_btn:
+		_pc_display_btn.visible = main.is_streaming and tab != PCVR_PAGE
 	var tab_active_style = StyleBoxFlat.new()
 	tab_active_style.bg_color = Color(1, 1, 1, 0.12)
 	tab_active_style.set_corner_radius_all(16)
@@ -1410,6 +1416,18 @@ func build_ui():
 	main._ui_disconnect_btn.add_theme_stylebox_override("pressed", disc_hover)
 	main._ui_disconnect_btn.visible = false
 	top_row.add_child(main._ui_disconnect_btn)
+	if _pc_display_switch.configure(OS.get_cmdline_user_args()):
+		_pc_display_btn = Button.new()
+		_pc_display_btn.text = "Switch PC display"
+		_pc_display_btn.focus_mode = Control.FOCUS_NONE
+		_pc_display_btn.add_theme_font_size_override("font_size", 20)
+		_pc_display_btn.add_theme_stylebox_override("normal", disc_style)
+		_pc_display_btn.add_theme_stylebox_override("hover", disc_hover)
+		_pc_display_btn.add_theme_stylebox_override("pressed", disc_hover)
+		_set_button_tooltip(_pc_display_btn, "End the stream and reopen the screen-sharing chooser on your PC.")
+		_pc_display_btn.visible = false
+		_pc_display_btn.pressed.connect(_choose_pc_display)
+		top_row.add_child(_pc_display_btn)
 
 	main._ui_close_btn = Button.new()
 	main._ui_close_btn.text = "\u2715"
@@ -2655,7 +2673,24 @@ func show_temporary_status(text: String, duration: float = 1.0) -> void:
 func is_temporary_status_active() -> bool:
 	return _temporary_status_active
 
+func _choose_pc_display() -> void:
+	if _pc_display_busy or not main.is_streaming or _current_tab == PCVR_PAGE:
+		return
+	_pc_display_busy = true
+	_pc_display_btn.disabled = true
+	var accepted := await _pc_display_switch.choose_display(main)
+	_pc_display_busy = false
+	if is_instance_valid(_pc_display_btn): _pc_display_btn.disabled = false
+	if not accepted:
+		show_temporary_status("PC display switch unavailable. Check the USB connection.", 4.0)
+		return
+	if main.is_streaming: main.disconnect_stream()
+	await main.get_tree().process_frame
+	set_status("On your PC, choose Monitor in Halley's sharing prompt. Then reconnect here.")
+
 func set_disconnect_visible(vis: bool):
+	if _pc_display_btn:
+		_pc_display_btn.visible = vis and _current_tab != PCVR_PAGE
 	if main._ui_disconnect_btn:
 		main._ui_disconnect_btn.visible = vis or _current_tab == PCVR_PAGE
 		main._ui_disconnect_btn.disabled = not vis

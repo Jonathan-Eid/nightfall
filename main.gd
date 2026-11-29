@@ -3133,35 +3133,29 @@ func _toggle_ui():
 		str(comp != null and comp.in_use),
 		ambient_mode_labels[clampi(settings.ambient_mode, 0, ambient_mode_labels.size() - 1)],
 	])
+	var ui_material: StandardMaterial3D
 	_set_viewport_active(ui_viewport, ui_visible)
 	if ui_visible:
 		if state_manager:
 			state_manager.sync_ui_to_settings(false)
 		_set_ui_position()
+		# Always render the overlay on its own quad (fully opaque): when
+		# composition is in use and the surface never composites the UI,
+		# a nearly-transparent quad leaves only the grab-bar icon visible.
 		if (comp.in_use or pcvr_handover.menu_only) and composition_panels.has_ui():
 			composition_panels.show_ui(ui_panel_3d)
-			# Always render the overlay on its own quad (fully opaque): when
-			# composition is in use and the surface never composites the UI,
-			# a nearly-transparent quad leaves only the grab-bar icon visible.
-			ui_panel_3d.visible = true
-			var ui_material = ui_panel_3d.material_override as StandardMaterial3D
-			if ui_material:
-				ui_material.albedo_color = Color(1, 1, 1, 1)
-				var ui_tex = ui_viewport.get_texture()
-				ui_material.albedo_texture = ui_tex
-		else:
-			ui_panel_3d.visible = true
-			var ui_material = ui_panel_3d.material_override as StandardMaterial3D
-			if ui_material:
-				ui_material.albedo_color = Color(1, 1, 1, 1)
+		ui_panel_3d.visible = true
+		ui_material = ui_panel_3d.material_override as StandardMaterial3D
+		if ui_material:
+			ui_material.albedo_color = Color(1, 1, 1, 1)
 			var ui_tex = ui_viewport.get_texture()
-			ui_panel_3d.material_override.albedo_texture = ui_tex
+			ui_material.albedo_texture = ui_tex
 		var area = ui_panel_3d.get_node_or_null("Area3D")
 		if area:
 			area.process_mode = Node.PROCESS_MODE_INHERIT
 	else:
 		composition_panels.hide_ui()
-		var ui_material = ui_panel_3d.material_override as StandardMaterial3D
+		ui_material = ui_panel_3d.material_override as StandardMaterial3D
 		if ui_material:
 			ui_material.albedo_color = Color(1, 1, 1, 1)
 		_save_ui_offset()

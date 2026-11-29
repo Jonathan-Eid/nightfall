@@ -750,7 +750,7 @@ func _refresh_display_switch_row() -> void:
 		for monitor in main.layout.monitors.duplicate():
 			if monitor.hint.get("virtual", false) or not monitor.capturable:
 				continue
-			var name := monitor.label if not monitor.label.is_empty() else String(monitor.id)
+			var name: String = monitor.label if not monitor.label.is_empty() else String(monitor.id)
 			if not names.has(name):
 				names.append(name)
 	if names.is_empty():

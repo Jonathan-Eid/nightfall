@@ -756,7 +756,7 @@ func _refresh_display_switch_row() -> void:
 	# The placeholder layout ("Display") counts as unknown here, and the
 	# allowlisted trio always wins if it isn't already listed. Real
 	# host-manifest names take precedence when they exist.
-	var trio := ["DP-3", "eDP-1", "HDMI-A-1"]
+	var trio := ["DP-3", "eDP-1"]
 	var has_real := false
 	for monitor in main.layout.monitors.duplicate() if main.layout != null else []:
 		if monitor.hint.get("virtual", false) or not monitor.capturable:
@@ -764,6 +764,9 @@ func _refresh_display_switch_row() -> void:
 		has_real = true
 	if not has_real or (names.size() == 1 and names.has("Display")):
 		names = trio.duplicate()
+	if not String(main.settings.chosen_output_name).is_empty() and not names.has(String(main.settings.chosen_output_name)):
+		main.settings.chosen_output_name = ""
+		main.state_manager.save_app_state()
 	for name in names:
 		var btn := make_action_btn(name)
 		btn.name = "SwitchDisplay_%s" % name

@@ -762,10 +762,8 @@ func _refresh_display_switch_row() -> void:
 		if monitor.hint.get("virtual", false) or not monitor.capturable:
 			continue
 		has_real = true
-	if not has_real or names.has("Display"):
-		for trio_name in trio:
-			if not names.has(trio_name):
-				names.append(trio_name)
+	if not has_real or (names.size() == 1 and names.has("Display")):
+		names = trio.duplicate()
 	for name in names:
 		var btn := make_action_btn(name)
 		btn.name = "SwitchDisplay_%s" % name

@@ -1,11 +1,18 @@
 extends VBoxContainer
 ## Shared PCVR control, also usable by clients retaining the existing desktop UI.
+## Opens the menu's shared choices popup, like the Codec and Sharpen controls: a
+## native OptionButton popup is clipped by the VR menu viewport and shows only
+## its selected entry.
 const Video = preload("res://src/pcvr_stream_settings.gd")
+const TOOLTIP := "Target video and headset refresh rate. Higher rates need more rendering and encoding capacity. Applies next VR session."
 var main
 var control
 var config_path := Video.PATH
-var picker := OptionButton.new()
-var note := Label.new()
+var button := Button.new()
+var selected_rate := Video.STREAM_FPS
+var _themed := false
+var _host_rates: Array[int] = []
+var _display_rate_list: Array = []
 
 static func install(owner, xr_control) -> void:
 	# XR control can be constructed before asynchronous main/UI initialization
@@ -33,49 +40,86 @@ func setup(owner: Node, xr_control, path: String = Video.PATH) -> void:
 	control = xr_control
 	config_path = path
 	alignment = BoxContainer.ALIGNMENT_CENTER
-	add_theme_constant_override("separation", 4)
-	var label := Label.new()
-	label.text = "Refresh rate"
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.add_theme_font_size_override("font_size", 24)
-	add_child(label)
-	picker.name = "PCVRRefreshRate"
-	picker.custom_minimum_size = Vector2(230, 52)
-	picker.add_theme_font_size_override("font_size", 24)
-	picker.tooltip_text = "Target video and headset refresh rate. Higher rates need more rendering and encoding capacity. Applies next VR session."
-	for rate in Video.REFRESH_RATES: picker.add_item("%d Hz" % rate, rate)
-	picker.item_selected.connect(_selected)
-	add_child(picker)
-	note.add_theme_font_size_override("font_size", 18)
-	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	add_child(note)
+	var ui = _ui()
+	_themed = ui != null and ui.has_method("make_option_btn") and ui.has_method("update_option_btn")
+	if _themed:
+		# Same look as the neighbouring Resolution/Bitrate/Codec buttons.
+		button = ui.make_option_btn("Refresh rate", "")
+		if ui.has_method("_set_button_tooltip"): ui._set_button_tooltip(button, TOOLTIP)
+	else:
+		button.custom_minimum_size = Vector2(230, 96)
+		button.add_theme_font_size_override("font_size", 24)
+		button.tooltip_text = TOOLTIP
+	button.name = "PCVRRefreshRate"
+	button.focus_mode = Control.FOCUS_NONE
+	button.pressed.connect(_open)
+	add_child(button)
 	visibility_changed.connect(_refresh)
 	if control.has_signal("changed"): control.changed.connect(_refresh)
 	_refresh()
+
+func _ui():
+	return main.get("ui_controller") if is_instance_valid(main) else null
 
 func _display_rates() -> Array:
 	var interface = XRServer.find_interface("OpenXR")
 	return interface.get_available_display_refresh_rates() if interface else [72.0]
 
+func _display_supports(rate: int) -> bool:
+	return _display_rate_list.any(func(hz): return absf(float(hz) - rate) < 0.6)
+
+func _supported(rate: int) -> bool:
+	return rate in _host_rates and _display_supports(rate)
+
+## One entry per selectable rate for the shared choices popup.
+func choices() -> Array:
+	var result: Array = []
+	for rate in Video.REFRESH_RATES:
+		result.append({"id": rate, "label": "%d Hz" % rate, "enabled": _supported(rate)})
+	return result
+
+func _note() -> String:
+	var lines: PackedStringArray = []
+	for rate in Video.REFRESH_RATES:
+		if rate not in _host_rates:
+			lines.append("%d Hz needs a newer Meteor XR runtime or a faster PC encoder." % rate)
+		elif not _display_supports(rate):
+			lines.append("%d Hz is not offered by this headset." % rate)
+	lines.append("Applies next VR session.")
+	return " ".join(lines)
+
 func _refresh() -> void:
 	var settings := Video.new()
 	settings.load_from(config_path)
-	picker.select(Video.REFRESH_RATES.find(settings.stream_fps))
-	var host_rates := Video.host_refresh_rates(control.encoder_capabilities)
-	var display_rates := _display_rates()
-	for i in picker.item_count:
-		var rate := picker.get_item_id(i)
-		var supported := rate in host_rates and display_rates.any(func(hz): return absf(float(hz) - rate) < 0.6)
-		picker.set_item_disabled(i, not supported)
-	note.text = "Applies next session"
-	if picker.is_item_disabled(picker.selected): note.text = "Selected rate unavailable"
+	selected_rate = settings.stream_fps
+	_host_rates = Video.host_refresh_rates(control.encoder_capabilities)
+	_display_rate_list = _display_rates()
+	var value := "%d Hz" % selected_rate
+	if not _supported(selected_rate): value += " (unavailable)"
+	if _themed: _ui().update_option_btn(button, value)
+	else: button.text = "Refresh rate\n" + value
 
-func _selected(index: int) -> void:
-	if index < 0 or index >= picker.item_count or picker.is_item_disabled(index): return
+func _open() -> void:
+	_refresh()
+	var ui = _ui()
+	var popup = ui.get("_settings_popup") if ui != null else null
+	if popup != null and popup.has_method("open_choices"):
+		popup.open_choices("Refresh rate", choices(), selected_rate, func(rate): _choose(int(rate)), _note())
+		return
+	# Without the shared popup, step to the next supported rate.
+	var rates: Array = Video.REFRESH_RATES
+	for offset in range(1, rates.size() + 1):
+		var rate: int = rates[(rates.find(selected_rate) + offset) % rates.size()]
+		if _supported(rate):
+			_choose(rate)
+			return
+
+func _choose(rate: int) -> void:
+	if rate not in Video.REFRESH_RATES or not _supported(rate): return
 	var settings := Video.new()
 	settings.load_from(config_path)
-	settings.stream_fps = picker.get_item_id(index)
+	settings.stream_fps = rate
 	if settings.save_to(config_path) != OK:
-		note.text = "Could not save refresh rate"
+		push_warning("Could not save PCVR refresh rate")
 		return
 	_refresh()

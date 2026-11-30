@@ -8,14 +8,34 @@ class ControlState extends RefCounted:
 class Harness extends Refresh:
 	var rates := [72.0, 80.0, 90.0, 120.0]
 	func _display_rates() -> Array: return rates
+## Records what the shared in-menu choices popup was asked to show.
+class ChoicesPopup extends RefCounted:
+	var title := ""
+	var choices: Array = []
+	var current: Variant
+	var commit: Callable
+	var note := ""
+	func open_choices(title_text: String, values: Array, selected: Variant, on_commit: Callable, note_text: String = "") -> void:
+		title = title_text
+		choices = values
+		current = selected
+		commit = on_commit
+		note = note_text
 class UIState extends RefCounted:
 	var _pcvr_page
 	var _pcvr_resolution_btn
+	var _settings_popup
 class DelayedOwner extends Node:
 	var ui_controller
 
+func _enabled(choices: Array) -> Array:
+	return choices.filter(func(choice): return choice.enabled).map(func(choice): return choice.id)
+
 func _initialize() -> void:
-	var owner := Node.new()
+	var owner := DelayedOwner.new()
+	owner.ui_controller = UIState.new()
+	var popup := ChoicesPopup.new()
+	owner.ui_controller._settings_popup = popup
 	root.add_child(owner)
 	var path := "user://pcvr-refresh-control-unit-test.cfg"
 	var settings := Video.new()
@@ -26,33 +46,46 @@ func _initialize() -> void:
 	var widget := Harness.new()
 	widget.setup(owner, control, path)
 	owner.add_child(widget)
-	assert(widget.picker.get_item_text(1) == "90 Hz")
-	assert(widget.picker.item_count == 3 and widget.picker.get_item_text(2) == "120 Hz")
-	assert(not widget.picker.is_item_disabled(2))
-	widget._selected(2)
+	assert(widget.button is Button and not widget.button is OptionButton,
+		"A native OptionButton popup is clipped in the VR menu viewport; use the shared choices popup")
+	assert(widget.choices().map(func(choice): return choice.id) == [72, 90, 120])
+	assert(widget.choices().map(func(choice): return choice.label) == ["72 Hz", "90 Hz", "120 Hz"])
+	assert(_enabled(widget.choices()) == [72, 90, 120])
+	assert("72 Hz" in widget.button.text)
+	widget.button.pressed.emit()
+	assert(popup.title == "Refresh rate" and popup.current == 72 and popup.choices.size() == 3)
+	assert(_enabled(popup.choices) == [72, 90, 120])
+	popup.commit.call(120)
 	settings.load_from(path)
-	assert(settings.stream_fps == 120)
-	assert(not widget.picker.is_item_disabled(1))
-	widget._selected(1)
+	assert(settings.stream_fps == 120 and "120 Hz" in widget.button.text)
+	widget._choose(90)
 	settings.load_from(path)
 	assert(settings.stream_fps == 90 and settings.resolution_percent == 75 and settings.bitrate_mbps == 32)
 	# Other video controls load/save the shared preferences without dropping FPS.
 	settings.bitrate_mbps = 48
 	assert(settings.save_to(path) == OK)
 	control.changed.emit()
-	assert(widget.picker.selected == 1)
+	assert(widget.selected_rate == 90)
 	control.encoder_capabilities = {"refresh_rates": [20, 60, 72]}
 	control.changed.emit()
-	assert(widget.picker.is_item_disabled(1))
-	widget._selected(0)
+	assert(_enabled(widget.choices()) == [72])
+	assert("unavailable" in widget.button.text, "Show that the saved rate cannot run with this host")
+	widget._choose(90)
+	settings.load_from(path)
+	assert(settings.stream_fps == 90, "Choosing a disabled rate keeps the saved preference")
+	widget._choose(72)
 	settings.load_from(path)
 	assert(settings.stream_fps == 72 and settings.bitrate_mbps == 48)
 	control.encoder_capabilities = {"refresh_rates": [20, 60, 72, 90]}
 	widget._refresh()
-	assert(widget.picker.is_item_disabled(2), "Do not offer 120 Hz when the host cannot encode it")
+	assert(_enabled(widget.choices()) == [72, 90], "Do not offer 120 Hz when the host cannot encode it")
+	widget.button.pressed.emit()
+	assert("120 Hz" in popup.note and "Meteor" in popup.note, "Explain why 120 Hz is unavailable")
 	widget.rates = [72.0]
 	widget._refresh()
-	assert(widget.picker.is_item_disabled(1), "Do not offer 90 Hz on a display that cannot run it")
+	assert(_enabled(widget.choices()) == [72], "Do not offer 90 Hz on a display that cannot run it")
+	widget.button.pressed.emit()
+	assert("headset" in popup.note)
 	var timing := Timing.new()
 	assert(timing.begin(90, 120))
 	assert(timing.display_hz == 90 and timing.effective_fps(60) == 90)

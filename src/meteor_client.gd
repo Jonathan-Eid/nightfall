@@ -24,17 +24,15 @@ const HTTPS_PORT_OPTION := "meteor_https_port"
 static func probe(owner: Node, ip: String, sunshine_https_port: int) -> Dictionary:
 	if ip.is_empty():
 		return {}
-	var port := discovery_port(sunshine_https_port)
+	var url := http_url(ip, discovery_port(sunshine_https_port), "/meteor")
 	if is_link_local(ip):
 		# Godot's HTTP client can't reach a zoned link-local address (USB
 		# Link); nightfall-stream's can.
-		var url := "http://[%s]:%d/meteor" % [zone_address(ip).replace("%", "%25"), port]
 		return parse_info(await _native_get(owner, url), sunshine_https_port)
 	var request := HTTPRequest.new()
 	request.timeout = PROBE_TIMEOUT_SEC
 	owner.add_child(request)
-	var host := "[%s]" % ip if ":" in ip else ip
-	var err := request.request("http://%s:%d/meteor" % [host, port])
+	var err := request.request(url)
 	if err != OK:
 		request.queue_free()
 		return {}
@@ -59,6 +57,13 @@ static func zone_address(ip: String) -> String:
 		return ip
 	var iface: String = ClassDB.instantiate("UsbLinkBridge").get_interface_name()
 	return ip if iface.is_empty() else "%s%%%s" % [ip, iface]
+
+## http://host:port/path with IPv6 hosts bracketed. USB Link's link-local
+## host gets its zone (escaped as %25), which only the native client can use.
+static func http_url(host: String, port: int, path: String) -> String:
+	if is_link_local(host):
+		return "http://[%s]:%d%s" % [zone_address(host).replace("%", "%25"), port, path]
+	return "http://%s:%d%s" % ["[%s]" % host if ":" in host else host, port, path]
 
 ## GET through nightfall-stream's HttpRequester; the body, or "" on failure.
 static func _native_get(owner: Node, url: String) -> String:
@@ -267,16 +272,21 @@ static func local_audio_play_mode(output: String) -> int:
 	return 0 if output == "headset" else 1
 
 static func host_status(owner: Node, host: String, sunshine_https_port: int) -> Dictionary:
-	var request := HTTPRequest.new()
-	request.timeout = 1.0
-	owner.add_child(request)
-	var url := "http://%s:%d/meteor/host-status" % [host, discovery_port(sunshine_https_port)]
-	if request.request(url) != OK:
+	var url := http_url(host, discovery_port(sunshine_https_port), "/meteor/host-status")
+	var body := ""
+	if is_link_local(host):
+		body = await _native_get(owner, url)
+	else:
+		var request := HTTPRequest.new()
+		request.timeout = 1.0
+		owner.add_child(request)
+		if request.request(url) != OK:
+			request.queue_free()
+			return {}
+		var result: Array = await request.request_completed
 		request.queue_free()
-		return {}
-	var result: Array = await request.request_completed
-	request.queue_free()
-	if result[0] != HTTPRequest.RESULT_SUCCESS or result[1] != 200: return {}
+		if result[0] != HTTPRequest.RESULT_SUCCESS or result[1] != 200: return {}
+		body = PackedByteArray(result[3]).get_string_from_utf8()
 	var json := JSON.new()
-	if json.parse(PackedByteArray(result[3]).get_string_from_utf8()) != OK: return {}
+	if json.parse(body) != OK: return {}
 	return json.data if json.data is Dictionary else {}

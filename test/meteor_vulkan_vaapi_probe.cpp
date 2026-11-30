@@ -55,7 +55,7 @@ struct FFmpeg {
 #define FN(name) decltype(&name) name##_fn=nullptr
     FN(avcodec_version); FN(avutil_version); FN(av_strerror);
     FN(av_hwdevice_ctx_create); FN(av_hwframe_ctx_alloc); FN(av_hwframe_ctx_init); FN(av_hwframe_get_buffer);
-    FN(av_buffer_ref); FN(av_buffer_unref); FN(av_frame_alloc); FN(av_frame_free); FN(av_frame_unref);
+    FN(av_buffer_ref); FN(av_buffer_unref); FN(av_buffer_create); FN(av_frame_alloc); FN(av_frame_free); FN(av_frame_unref);
     FN(avcodec_find_encoder_by_name); FN(avcodec_alloc_context3); FN(avcodec_open2); FN(avcodec_free_context);
     FN(avcodec_send_frame); FN(avcodec_receive_packet); FN(av_packet_alloc); FN(av_packet_unref); FN(av_packet_free);
     FN(av_dict_set); FN(av_dict_free);
@@ -68,7 +68,7 @@ struct FFmpeg {
         if(dladdr(reinterpret_cast<void*>(avcodec_version_fn),&origin)) std::fprintf(stderr,"XR_FFMPEG library=%s\n",origin.dli_fname);
         require((avcodec_version_fn()>>16)==62 && (avutil_version_fn()>>16)==60,"FFmpeg ABI mismatch");
         LOAD(util,av_hwdevice_ctx_create); LOAD(util,av_hwframe_ctx_alloc); LOAD(util,av_hwframe_ctx_init); LOAD(util,av_hwframe_get_buffer);
-        LOAD(util,av_buffer_ref); LOAD(util,av_buffer_unref); LOAD(util,av_frame_alloc); LOAD(util,av_frame_free); LOAD(util,av_frame_unref);
+        LOAD(util,av_buffer_ref); LOAD(util,av_buffer_unref); LOAD(util,av_buffer_create); LOAD(util,av_frame_alloc); LOAD(util,av_frame_free); LOAD(util,av_frame_unref);
         LOAD(codec,avcodec_find_encoder_by_name); LOAD(codec,avcodec_alloc_context3); LOAD(codec,avcodec_open2); LOAD(codec,avcodec_free_context);
         LOAD(codec,avcodec_send_frame); LOAD(codec,avcodec_receive_packet); LOAD(codec,av_packet_alloc); LOAD(codec,av_packet_unref); LOAD(codec,av_packet_free);
         LOAD(util,av_dict_set); LOAD(util,av_dict_free);

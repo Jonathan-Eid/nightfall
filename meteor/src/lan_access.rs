@@ -231,6 +231,35 @@ impl LanAccess {
         });
     }
 
+    /// Like `touch`, but a device without a lease gets its ports before this
+    /// returns (or after a failed attempt), waiting out a change already in
+    /// flight from its scan. The Quest connects to the stream ports right
+    /// after its discovery probe; answering first lost that race and the
+    /// first connect after a lease ran out failed ("Could not connect").
+    pub fn open_now(self: &Arc<Self>, peer: IpAddr, reason: &'static str) {
+        let peer = canonical(peer);
+        if !eligible_address(peer) {
+            return;
+        }
+        let known = self.leases.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&peer)
+            || self.refused.lock().unwrap_or_else(|e| e.into_inner()).contains(&peer);
+        if known {
+            return self.touch(peer, reason);
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !self.busy.lock().unwrap_or_else(|e| e.into_inner()).insert(peer) {
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let action = plan(self.leases.lock().unwrap_or_else(|e| e.into_inner()).get(&peer), Instant::now(), self.lease);
+        if action != Action::None {
+            self.apply(peer, reason, action);
+        }
+        self.busy.lock().unwrap_or_else(|e| e.into_inner()).remove(&peer);
+    }
+
     fn apply(&self, peer: IpAddr, reason: &str, action: Action) {
         let route = Command::new("ip").args(["-o", "route", "get", &peer.to_string()]).output().ok();
         let route = route.and_then(|o| parse_route(&String::from_utf8_lossy(&o.stdout)));

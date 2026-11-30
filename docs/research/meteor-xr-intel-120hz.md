@@ -70,6 +70,17 @@ reads frames sequentially and TCP buffers the next one. Same scene and settings:
 | Submit to packet p50 / p90 | 18.4 / 79.8 ms | 15.3 / 16.2 ms |
 | Delivery backpressure waits | 920 | 1 |
 
+At 120 Hz over the same Wi-Fi with two frames in flight: app 119.9, encoded 119.9
+(118-120 every second), 1 late app frame in 40 s, submit-to-packet p50/p90
+11.7/13.9 ms, no delivery backpressure, and all 4,793 frames acknowledged by
+the headset. The headset displayed 114.4 fps (USB: 118.3). Its receiver runs in
+buffered mode (decoded frames in order) and drops any frame that has waited
+more than two frame periods since receipt (16.7 ms at 120 Hz) to bound
+latency. Wi-Fi delivers frames in bursts, so 4.6% hit that limit (219 single
+frames in 40 s) against ~1.4% over USB. Raising the age limit trades those skips
+for up to one more frame of latency (Quest native change,
+`pcvr_meteor_receiver.cpp` `age_limit_us`).
+
 ## Zero-copy traps on Arc 140V
 
 Both produce encodes that look plausible but contain wrong pixels.

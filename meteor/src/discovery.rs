@@ -107,14 +107,17 @@ pub async fn bind(port: u16) -> io::Result<TcpListener> {
 pub async fn serve(listener: TcpListener, map: PortMap, features: Features, lan_access: Option<std::sync::Arc<crate::lan_access::LanAccess>>) {
     loop {
         let Ok((stream, peer)) = listener.accept().await else { continue };
-        // A Quest on the home network reaching Meteor keeps its ports open.
-        if let Some(access) = &lan_access {
-            access.touch(peer.ip(), "discovery");
-        }
         // Built per request: depth comes and goes with the tray toggle and model loads.
         let body = info(&map, &features).to_string();
         let features = features.clone();
+        let access = lan_access.clone();
         tokio::spawn(async move {
+            // A Quest on the home network reaching Meteor gets (and keeps) its
+            // ports, opened before it hears back and dials them.
+            if let Some(access) = access {
+                let ip = peer.ip();
+                let _ = tokio::task::spawn_blocking(move || access.open_now(ip, "discovery")).await;
+            }
             match tokio::time::timeout(std::time::Duration::from_secs(5),respond(stream, &body, &features)).await {
                 Ok(Ok(path)) => log::info!("Discovery probe from {peer} ({path})"),
                 Ok(Err(err)) => log::debug!("Discovery probe from {peer} failed: {err}"),

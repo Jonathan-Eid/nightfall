@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::watch,
     task::JoinHandle,
@@ -316,7 +316,7 @@ async fn accept(listener: TcpListener) -> io::Result<TcpStream> {
     stream.set_nodelay(true)?;
     Ok(stream)
 }
-async fn read(stream: &mut TcpStream, cipher: &mut Channel) -> io::Result<Vec<u8>> {
+async fn read(stream: &mut (impl AsyncRead + Unpin), cipher: &mut Channel) -> io::Result<Vec<u8>> {
     bounded(async {
         let mut header = [0; HEADER];
         stream.read_exact(&mut header).await?;
@@ -327,7 +327,7 @@ async fn read(stream: &mut TcpStream, cipher: &mut Channel) -> io::Result<Vec<u8
     })
     .await
 }
-async fn write(stream: &mut TcpStream, cipher: &mut Channel, bytes: &[u8]) -> io::Result<()> {
+async fn write(stream: &mut (impl AsyncWrite + Unpin), cipher: &mut Channel, bytes: &[u8]) -> io::Result<()> {
     bounded(stream.write_all(&cipher.seal(bytes)?)).await
 }
 async fn lane(
@@ -418,6 +418,33 @@ async fn audio(remote:&mut TcpStream,local:&mut TcpStream,credentials:&Credentia
         bounded(local.write_all(&feedback)).await?;
     }
 }
+/// Frames the headset may have outstanding before its acknowledgements
+/// (`METEOR_XR_VIDEO_WINDOW`, 1 = stop-and-wait). Waiting for each ack paid a
+/// full network round trip per frame: ~5 ms over USB but ~10 ms over Wi-Fi,
+/// most of a 90 Hz frame, so ordinary Wi-Fi jitter stalled the encoder and app.
+const VIDEO_WINDOW: usize = 2;
+
+fn video_window() -> usize {
+    std::env::var("METEOR_XR_VIDEO_WINDOW").ok().and_then(|v| v.parse().ok()).filter(|w| (1..=8).contains(w)).unwrap_or(VIDEO_WINDOW)
+}
+
+/// The acknowledgement the headset returns for a frame header.
+fn video_feedback(info: &xr_wire::Header) -> Vec<u8> {
+    let mut expected = if info.end { b"NFXE".to_vec() } else { b"NFXA".to_vec() };
+    expected.extend(info.sequence.to_le_bytes());
+    if !info.end {
+        expected.extend(info.frame_id.to_le_bytes());
+    }
+    expected
+}
+
+/// Forwards encoded frames to the headset with up to `video_window()` of them
+/// unacknowledged. The local producer is released as soon as its frame is on
+/// the wire (it receives the exact acknowledgement the headset will send);
+/// a full window stops reading from it, which is its backpressure. The
+/// headset's acknowledgements are still verified, in order, and the end of
+/// stream remains a full handshake: NFXE is passed on only after every frame
+/// was acknowledged and the headset drained its decoder.
 async fn video(
     remote: &mut TcpStream,
     local: &mut TcpStream,
@@ -426,35 +453,56 @@ async fn video(
 ) -> io::Result<()> {
     let mut tx = credentials.channel(Kind::Video, binding)?;
     let mut rx = credentials.channel(Kind::VideoFeedback, binding)?;
-    let mut validator = xr_wire::Reader::default();
-    loop {
-        let mut header = [0; 152];
-        bounded(local.read_exact(&mut header)).await?;
-        let info = xr_wire::Header::decode(&header)?;
-        let mut packet = header.to_vec();
-        let mut body = vec![0; info.payload_len];
-        bounded(local.read_exact(&mut body)).await?;
-        packet.extend(body);
-        validator.read(&mut std::io::Cursor::new(&packet))?;
-        write(remote, &mut tx, &packet).await?;
-        let feedback = read(remote, &mut rx).await?;
-        let mut expected = if info.end {
-            b"NFXE".to_vec()
-        } else {
-            b"NFXA".to_vec()
-        };
-        expected.extend(info.sequence.to_le_bytes());
-        if !info.end {
-            expected.extend(info.frame_id.to_le_bytes());
+    let window = Arc::new(tokio::sync::Semaphore::new(video_window()));
+    let (pending, mut acknowledged) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (finished_tx, finished) = tokio::sync::oneshot::channel::<Vec<u8>>();
+    let (mut remote_read, mut remote_write) = remote.split();
+    let (mut local_read, mut local_write) = local.split();
+    let send = async {
+        let mut validator = xr_wire::Reader::default();
+        loop {
+            let mut header = [0; 152];
+            bounded(local_read.read_exact(&mut header)).await?;
+            let info = xr_wire::Header::decode(&header)?;
+            let mut packet = header.to_vec();
+            let mut body = vec![0; info.payload_len];
+            bounded(local_read.read_exact(&mut body)).await?;
+            packet.extend(body);
+            validator.read(&mut std::io::Cursor::new(&packet))?;
+            let expected = video_feedback(&info);
+            if !info.end {
+                // Released by the matching acknowledgement.
+                window.acquire().await.map_err(|_| invalid("XR video window closed"))?.forget();
+            }
+            pending.send(expected.clone()).map_err(|_| invalid("XR video acknowledgments stopped"))?;
+            write(&mut remote_write, &mut tx, &packet).await?;
+            if info.end {
+                drop(pending);
+                let feedback = finished.await.map_err(|_| invalid("XR decoder did not finish the stream"))?;
+                bounded(local_write.write_all(&feedback)).await?;
+                return Ok(());
+            }
+            bounded(local_write.write_all(&expected)).await?;
         }
-        if feedback != expected {
-            return Err(invalid("XR decoder acknowledgment mismatch"));
+    };
+    let receive = async {
+        let mut finished_tx = Some(finished_tx);
+        while let Some(expected) = acknowledged.recv().await {
+            let feedback = read(&mut remote_read, &mut rx).await?;
+            if feedback != expected {
+                return Err(invalid("XR decoder acknowledgment mismatch"));
+            }
+            if expected.starts_with(b"NFXE") {
+                if let Some(finished) = finished_tx.take() {
+                    let _ = finished.send(feedback);
+                }
+                return Ok(());
+            }
+            window.add_permits(1);
         }
-        bounded(local.write_all(&feedback)).await?;
-        if info.end {
-            return Ok(());
-        }
-    }
+        Ok(())
+    };
+    tokio::try_join!(send, receive).map(|_| ())
 }
 async fn tracking(
     remote: &mut TcpStream,
@@ -663,6 +711,72 @@ mod tests {
         }
         h.extend(payload);
         h
+    }
+    fn video_ack(sequence: u64) -> Vec<u8> {
+        let mut ack = b"NFXA".to_vec();
+        ack.extend(sequence.to_le_bytes());
+        ack.extend((sequence + 1).to_le_bytes());
+        ack
+    }
+    async fn no_frame_within(remote: &mut TcpStream, wait: Duration) -> bool {
+        let mut byte = [0];
+        tokio::time::timeout(wait, remote.peek(&mut byte)).await.is_err()
+    }
+    #[tokio::test]
+    async fn video_keeps_frames_in_flight_ahead_of_headset_acks() {
+        // Stop-and-wait paid a network round trip per frame (~10 ms over
+        // Wi-Fi, most of a 90 Hz frame). Two frames may now be in flight.
+        let relay = Relay::prepare("127.0.0.1".parse().unwrap(), credentials()).await.unwrap();
+        let (mut remote, binding) = attach_audio_or_video(relay.ports.video, Kind::AttachVideo).await;
+        let mut frames = credentials().channel(Kind::Video, binding).unwrap();
+        let mut feedback = credentials().channel(Kind::VideoFeedback, binding).unwrap();
+        let mut publisher = TcpStream::connect(("127.0.0.1", relay.local_video)).await.unwrap();
+        for sequence in 0..3 {
+            bounded(publisher.write_all(&frame(sequence, false))).await.unwrap();
+        }
+        // Frames 0 and 1 reach the headset before it has acknowledged anything,
+        // and the producer is released for both.
+        for sequence in 0..2 {
+            assert_eq!(read(&mut remote, &mut frames).await.unwrap(), frame(sequence, false));
+            let mut ack = [0; 20];
+            bounded(publisher.read_exact(&mut ack)).await.unwrap();
+            assert_eq!(ack.as_slice(), video_ack(sequence));
+        }
+        // The window is full: frame 2 waits for the headset's first ack.
+        assert!(no_frame_within(&mut remote, Duration::from_millis(200)).await);
+        write(&mut remote, &mut feedback, &video_ack(0)).await.unwrap();
+        assert_eq!(read(&mut remote, &mut frames).await.unwrap(), frame(2, false));
+        let mut ack = [0; 20];
+        bounded(publisher.read_exact(&mut ack)).await.unwrap();
+        assert_eq!(ack.as_slice(), video_ack(2));
+        // End of stream stays a full handshake: the producer hears NFXE only
+        // after the headset acknowledged every frame and drained its decoder.
+        bounded(publisher.write_all(&frame(3, true))).await.unwrap();
+        write(&mut remote, &mut feedback, &video_ack(1)).await.unwrap();
+        write(&mut remote, &mut feedback, &video_ack(2)).await.unwrap();
+        assert_eq!(read(&mut remote, &mut frames).await.unwrap(), frame(3, true));
+        let mut end = [0; 12];
+        assert!(tokio::time::timeout(Duration::from_millis(200), publisher.read_exact(&mut end)).await.is_err());
+        let mut finished = b"NFXE".to_vec();
+        finished.extend(3u64.to_le_bytes());
+        write(&mut remote, &mut feedback, &finished).await.unwrap();
+        bounded(publisher.read_exact(&mut end)).await.unwrap();
+        assert_eq!(end.as_slice(), finished);
+        assert!(!relay.failed());
+    }
+    #[tokio::test]
+    async fn wrong_headset_ack_fails_the_pipelined_video_lane() {
+        let relay = Relay::prepare("127.0.0.1".parse().unwrap(), credentials()).await.unwrap();
+        let (mut remote, binding) = attach_audio_or_video(relay.ports.video, Kind::AttachVideo).await;
+        let mut frames = credentials().channel(Kind::Video, binding).unwrap();
+        let mut feedback = credentials().channel(Kind::VideoFeedback, binding).unwrap();
+        let mut publisher = TcpStream::connect(("127.0.0.1", relay.local_video)).await.unwrap();
+        bounded(publisher.write_all(&frame(0, false))).await.unwrap();
+        assert_eq!(read(&mut remote, &mut frames).await.unwrap(), frame(0, false));
+        write(&mut remote, &mut feedback, &video_ack(7)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !relay.failed() { tokio::task::yield_now().await; }
+        }).await.unwrap();
     }
     #[tokio::test]
     async fn invalid_proof_cancels_other_lane_and_local_admission() {

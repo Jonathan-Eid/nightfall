@@ -118,6 +118,26 @@ fn parse_route(output: &str) -> Option<(String, bool)> {
     Some((device, !words.contains(&"via")))
 }
 
+/// Gateways in `ip -o route show default` output. Routers send the same
+/// `_nvstream` scans (mDNS proxies) but never need Nightfall's ports.
+fn parse_gateways(output: &str) -> Vec<IpAddr> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            words.iter().position(|w| *w == "via").and_then(|i| words.get(i + 1)).and_then(|a| a.parse().ok())
+        })
+        .collect()
+}
+
+fn is_gateway(peer: IpAddr, device: &str) -> bool {
+    let family = if peer.is_ipv4() { "-4" } else { "-6" };
+    Command::new("ip")
+        .args([family, "-o", "route", "show", "default", "dev", device])
+        .output()
+        .is_ok_and(|o| parse_gateways(&String::from_utf8_lossy(&o.stdout)).contains(&peer))
+}
+
 /// Whether an mDNS packet asks for streaming hosts (PTR or ANY for
 /// `_nvstream._tcp.local`), the question the Quest's scan sends.
 fn is_scan_query(packet: &[u8]) -> bool {
@@ -216,12 +236,17 @@ impl LanAccess {
         let route = route.and_then(|o| parse_route(&String::from_utf8_lossy(&o.stdout)));
         let Some((device, on_link)) = route else { return };
         let zone = run(&[&format!("--get-zone-of-interface={device}")]).unwrap_or_default();
-        if !on_link || !TRUSTED_ZONES.contains(&zone.as_str()) {
+        let gateway = on_link && is_gateway(peer, &device);
+        if !on_link || gateway || !TRUSTED_ZONES.contains(&zone.as_str()) {
             if self.refused.lock().unwrap_or_else(|e| e.into_inner()).insert(peer) {
-                log::info!(
-                    "LAN access: not opening ports for {peer} ({}); only on-link devices on a home/internal/work/trusted network get them",
-                    if on_link { format!("{device} is in zone {}", if zone.is_empty() { "none" } else { &zone }) } else { "routed".into() }
-                );
+                let why = if gateway {
+                    "the network's router".to_string()
+                } else if on_link {
+                    format!("{device} is in zone {}", if zone.is_empty() { "none" } else { &zone })
+                } else {
+                    "routed".into()
+                };
+                log::info!("LAN access: not opening ports for {peer} ({why}); only on-link devices on a home/internal/work/trusted network get them");
             }
             return;
         }
@@ -417,6 +442,15 @@ mod tests {
         );
         assert_eq!(parse_route("8.8.8.8 via 192.168.1.1 dev wlo1 src 192.168.1.154 uid 1000"), Some(("wlo1".into(), false)));
         assert_eq!(parse_route(""), None);
+    }
+
+    #[test]
+    fn finds_the_router_among_default_routes() {
+        let routes = "default via 192.168.1.1 dev wlo1 proto dhcp src 192.168.1.154 metric 600 \n\
+                      default via fe80::2641:feff:fe98:7085 dev wlo1 proto ra metric 600 pref medium\n";
+        assert_eq!(parse_gateways(routes), ["192.168.1.1".parse::<IpAddr>().unwrap(), "fe80::2641:feff:fe98:7085".parse().unwrap()]);
+        assert!(!parse_gateways(routes).contains(&"192.168.1.186".parse().unwrap()));
+        assert!(parse_gateways("").is_empty());
     }
 
     #[test]

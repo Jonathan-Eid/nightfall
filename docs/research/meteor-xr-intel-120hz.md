@@ -42,6 +42,34 @@ largest, and re-measuring end to end with the headset.
    shader writes into a Vulkan buffer exported as DMA-BUF and imported as the encoder's
    VA NV12 surface. Upload p50 dropped from 7 ms to 0.002 ms.
 
+## Wi-Fi: frames in flight
+
+Over Wi-Fi (PC and Quest 3 both on the same 6 GHz channel, Quest link 2.2-2.4
+Gbps) the same 90 Hz / 4096x2176 / 200 Mbps session fell to app 86.0, encoded
+86.3 and Quest decoded 84.4 fps, with submit-to-packet p90 at 80 ms. The radio
+was not the limit. Every frame was delivered stop-and-wait: Monado's bridge waited
+for Meteor's acknowledgement, which waited for the headset's. Each frame paid
+a full network round trip, about 5 ms over USB but 10 ms (p99 16-57 ms) over Wi-Fi,
+against an 11.1 ms frame budget. One frame in five overran it, the two-slot
+delivery queue filled (920 backpressure waits in 40 s) and the stall reached
+the app.
+
+Meteor's relay now keeps up to two frames in flight to the headset
+(`METEOR_XR_VIDEO_WINDOW`, 1 restores stop-and-wait). The producer is released
+once its frame is on the wire, a full window stops reading from it, the headset's
+acknowledgements are still verified in order, and end of stream still waits for
+the headset to drain its decoder. No headset change is needed: its relay client
+reads frames sequentially and TCP buffers the next one. Same scene and settings:
+
+| Wi-Fi, 90 Hz | Stop-and-wait | 2 in flight |
+|---|---|---|
+| App | 86.0 fps, 2 skipped/s | 90.0 fps, 0 skipped |
+| Encoded | 86.3 | 90.0 |
+| Quest decoded | 84.4 | 89.6 |
+| Late app frames dropped by Monado (40 s) | 29 | 2 |
+| Submit to packet p50 / p90 | 18.4 / 79.8 ms | 15.3 / 16.2 ms |
+| Delivery backpressure waits | 920 | 1 |
+
 ## Zero-copy traps on Arc 140V
 
 Both produce encodes that look plausible but contain wrong pixels.

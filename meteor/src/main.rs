@@ -40,6 +40,7 @@ mod gpu_refinement;
 mod host;
 use host::view as host_view;
 mod icon;
+mod lan_access;
 mod logfile;
 mod menu;
 mod mic;
@@ -582,15 +583,22 @@ async fn main() {
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         vdd_installed: false,
     };
-    tokio::spawn(discovery::serve(discovery, map.clone(), features));
+    // macOS runs only the control port (no relay).
+    let xr_ports = xr_discovery.map(|port| if cfg!(target_os = "macos") { (port, port, port) } else { (port, config.xr.video_port, config.xr.tracking_port) });
+    // On a home network only the Quest's scan and Meteor's discovery port stay
+    // open; the rest opens per device on demand (see lan_access.rs).
+    let lan_access = lan_access::LanAccess::detect(firewall::ports_with_xr(&map, side, host_view.supervisor.is_some(), xr_ports));
+    if let Some(access) = &lan_access {
+        tokio::spawn(lan_access::watch_scans(access.clone()));
+    }
+    tokio::spawn(discovery::serve(discovery, map.clone(), features, lan_access.clone()));
 
     let status = Arc::new(Status {
         map,
         sunshine_host: config.sunshine_host.clone(),
         side,
         host_ports: host_view.supervisor.is_some(),
-        // macOS runs only the control port (no relay).
-        xr_ports: xr_discovery.map(|port| if cfg!(target_os = "macos") { (port, port, port) } else { (port, config.xr.video_port, config.xr.tracking_port) }),
+        xr_ports,
         sunshine_up: AtomicBool::new(false),
         firewall: std::sync::Mutex::new(firewall::Status::Checking),
         firewall_auto_opened: AtomicBool::new(false),
@@ -684,6 +692,9 @@ async fn main() {
             }
         }
         host_background::recover().await;
+        if let Some(access) = lan_access {
+            let _ = tokio::task::spawn_blocking(move || access.close_all()).await;
+        }
         finish_quit();
     };
     // AppKit's menu bar must own the main thread, which tokio::main's main future runs on:

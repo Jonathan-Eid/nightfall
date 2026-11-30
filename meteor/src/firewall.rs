@@ -2,14 +2,18 @@
 //! silent: the Quest doesn't find Meteor and quietly uses on-device depth,
 //! so the tray says so.
 //!
-//! firewalld is queried without privileges (the zone of the interface the
-//! default route uses). ufw's rules need root to read, so an active ufw is
-//! reported as unknown. When the Quest needs ports, Meteor opens them for
-//! the headset specifically: source-scoped rich rules for its link-local
-//! subnet (same style as the rules already in use for desktop streaming),
-//! applied directly — this desktop's polkit policy lets the user manage
-//! firewalld without prompts. On hosts without that policy the same commands
-//! fall back to `pkexec`, which still asks.
+//! firewalld is queried without privileges: the `nightfall-usb` zone when
+//! the USB link has one, else the zone of the interface the default route
+//! uses. ufw's rules need root to read, so an active ufw is reported as
+//! unknown. When the Quest needs ports, Meteor opens them for the headset
+//! specifically: permanent source-scoped rich rules for its link-local subnet
+//! (same style as the rules already in use for desktop streaming), applied
+//! directly — this desktop's polkit policy lets the user manage firewalld
+//! without prompts. On hosts without that policy the same commands fall back
+//! to `pkexec`, which still asks. With a `nightfall-usb` zone the permanent
+//! rules stay on the USB link: otherwise every network the PC joins would
+//! accept them from its IPv6 neighbours. Wi-Fi/Ethernet access is opened per
+//! device on demand instead (lan_access.rs).
 //!
 //! On Windows, Firewall-Meteor.ps1 beside the executable does both: Setup
 //! runs it elevated to add the rules, and `-Check` reads them without rights.
@@ -78,7 +82,7 @@ pub fn check(ports: &[(u16, Proto)]) -> Status {
 #[cfg_attr(windows, allow(dead_code))]
 fn check_unix(ports: &[(u16, Proto)]) -> Status {
     if run("firewall-cmd", &["--state"]).as_deref() == Some("running") {
-        let zone = zone();
+        let zone = checked_zone();
         if run("firewall-cmd", &["--permanent", &format!("--zone={zone}"), "--get-target"]).as_deref() == Some("ACCEPT") {
             return Status::Open;
         }
@@ -125,18 +129,33 @@ fn zone() -> String {
         .unwrap_or_else(|| "public".into())
 }
 
+/// Whether firewalld knows the USB link's zone. `--get-zones`, not
+/// `--list-zones`: the latter can omit a custom zone.
+fn usb_zone_exists() -> bool {
+    run("firewall-cmd", &["--get-zones"]).is_some_and(|z| has_usb_zone(&z))
+}
+
+fn has_usb_zone(zones: &str) -> bool {
+    zones.split_whitespace().any(|z| z == "nightfall-usb")
+}
+
+/// The zone whose rules decide whether the headset gets in: the USB link's
+/// own zone when it has one, else the default route's zone.
+fn checked_zone() -> String {
+    if usb_zone_exists() { "nightfall-usb".into() } else { zone() }
+}
+
 /// The link the Quest rides on: its zone gets the scoped rules, e.g.
 /// `nightfall-usb` for a USB tether. The checked zone is the fallback.
 fn target_zones(checked_zone: &str) -> Vec<String> {
-    let mut zones = vec![checked_zone.to_string()];
-    if checked_zone != "nightfall-usb"
-        && run("firewall-cmd", &["--list-zones"])
-            .map(|z| z.split_whitespace().any(|z| z == "nightfall-usb"))
-            .unwrap_or(false)
-    {
-        zones.push("nightfall-usb".into());
+    target_zones_for(checked_zone, usb_zone_exists())
+}
+
+fn target_zones_for(checked_zone: &str, usb_zone: bool) -> Vec<String> {
+    if usb_zone {
+        return vec!["nightfall-usb".into()];
     }
-    zones
+    vec![checked_zone.to_string()]
 }
 
 /// A firewalld rich rule accepting one port from the headset's link-local
@@ -314,6 +333,16 @@ mod tests {
         assert!(covered_by_rich_rule(&rules, (48002, Proto::Udp)));
         assert!(!covered_by_rich_rule(&rules, (47911, Proto::Tcp)));
         assert!(!covered_by_rich_rule(&rules, (47910, Proto::Udp)));
+    }
+
+    #[test]
+    fn permanent_headset_rules_stay_on_the_usb_link() {
+        assert!(has_usb_zone("block dmz drop home nightfall-usb public trusted"));
+        assert!(!has_usb_zone("block home public nightfall-usb-old"));
+        // Never the Wi-Fi zone too: it would accept them on every network.
+        assert_eq!(target_zones_for("public", true), ["nightfall-usb"]);
+        assert_eq!(target_zones_for("nightfall-usb", true), ["nightfall-usb"]);
+        assert_eq!(target_zones_for("public", false), ["public"]);
     }
 
     #[test]

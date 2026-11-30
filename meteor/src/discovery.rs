@@ -104,9 +104,13 @@ pub async fn bind(port: u16) -> io::Result<TcpListener> {
     }
 }
 
-pub async fn serve(listener: TcpListener, map: PortMap, features: Features) {
+pub async fn serve(listener: TcpListener, map: PortMap, features: Features, lan_access: Option<std::sync::Arc<crate::lan_access::LanAccess>>) {
     loop {
         let Ok((stream, peer)) = listener.accept().await else { continue };
+        // A Quest on the home network reaching Meteor keeps its ports open.
+        if let Some(access) = &lan_access {
+            access.touch(peer.ip(), "discovery");
+        }
         // Built per request: depth comes and goes with the tray toggle and model loads.
         let body = info(&map, &features).to_string();
         let features = features.clone();

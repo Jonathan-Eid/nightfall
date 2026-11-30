@@ -1012,7 +1012,22 @@ The ports are TCP 47900, 47901, 48984, 48989 and 49010, and UDP 47902,
 default base port). Meteor's own ports (discovery, depth, microphone) sit
 89, 88 and 87 below the host's base port, so a host on 49989 moves them to
 49900 to 49902; see docs/plans/active/meteor-bundled-host.md. With the
-bundled host, the host's own ports are opened too.
+bundled host, the host's own ports are opened too. When a `nightfall-usb`
+zone holds the USB link, the check and these permanent rules use only that
+zone, so other networks never accept them.
+
+**Wi-Fi/Ethernet on demand (firewalld):** on a network in a `home`,
+`internal`, `work` or `trusted` zone, only the Quest's scan (mDNS, UDP 5353,
+the zone's `mdns` service) and Meteor's discovery port need to stay open,
+e.g. `firewall-cmd --permanent --zone=home --add-service=mdns` and a rich
+rule for TCP 47900 from the home subnet. When a device on that network scans
+for hosts or reaches the discovery port, Meteor opens the rest for that one
+address as runtime rules that expire after 15 minutes
+(`METEOR_LAN_LEASE_SECS` overrides). Scans and probes renew them, and open
+connections outlive expiry. Public zones and routed addresses never get them,
+and nothing is written permanently. The host is advertised to the scan
+through the system mDNS responder (`avahi-daemon` on Linux), which must be
+running.
 
 **Desktop notifications:**
 - Starting Meteor while it's already running shows "already running".

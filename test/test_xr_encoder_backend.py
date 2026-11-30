@@ -34,18 +34,16 @@ class EncoderSelectionTests(unittest.TestCase):
             self.assertEqual(result[3]['DRI_PRIME'],'pci-0000_04_00_0!')
             self.assertFalse(json.loads((out/'encoder-selection.json').read_text())['live_bitrate'])
 
-    def test_intel_90hz_profile_reports_its_tested_frame_limit(self):
+    def test_intel_offers_90hz_without_capping_frame_size(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);out=self.fixture(root)
-            manifest=root/'xr-runtime/manifest.json'
-            manifest.write_text(json.dumps({'backends':['vaapi'], 'intel_arc_90hz':True}))
             device=dict(self.devices[0],vendor='0x8086')
             env={'NIGHTFALL_XR_ENCODER_BACKEND':'vaapi','NIGHTFALL_XR_CAPABILITIES_ONLY':'1'}
             with patch.object(backend,'driver_manifest',return_value=Path('/intel.json')),patch.object(backend,'amd_codecs',return_value=['h264']),patch.object(backend,'vaapi_max_frame',return_value=(4096,4096)):
                 backend.select(root,out,env,[device])
             report=json.loads((out/'encoder-selection.json').read_text())
             self.assertEqual(report['refresh_rates'],[20,60,72,90])
-            self.assertEqual(report['max_frame'],[1280,704])
+            self.assertEqual(report['max_frame'],[4096,4096])
 
     def test_unavailable_amd_encoder_does_not_silently_use_cpu_or_other_gpu(self):
         with tempfile.TemporaryDirectory() as tmp:

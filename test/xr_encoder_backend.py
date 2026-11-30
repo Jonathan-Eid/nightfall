@@ -126,10 +126,9 @@ def select(root, output, environment=None, devices=None):
         codecs=amd_codecs(bridge,node) if bridge.is_file() else []
         if not codecs: raise RuntimeError(f'{node} does not provide hardware H.264/HEVC encoding and VA video processing')
         max_frame=vaapi_max_frame(node,codecs)
-        # Explicit runtime opt-in: Arc's staged bridge is fast enough at this
-        # tested packed-stereo size, not at the headset's native resolution.
-        if installed and manifest.get('intel_arc_90hz') is True and device['vendor']=='0x8086' and 'h264' in codecs and max_frame:
-            max_frame=tuple(min(supported, tested) for supported,tested in zip(max_frame,(1280,704)))
+        # Arc's staged bridge can reach 90 Hz only at modest frame sizes, but the
+        # headset's own resolution/refresh settings decide that, not a cap here.
+        if device['vendor']=='0x8086' and 'h264' in codecs:
             refresh_rates.append(90)
         if env.get('NIGHTFALL_XR_CAPABILITIES_ONLY')!='1':
             if env.get('NIGHTFALL_XR_CODEC','h264') not in codecs: raise RuntimeError('Selected GPU does not support the requested XR codec')

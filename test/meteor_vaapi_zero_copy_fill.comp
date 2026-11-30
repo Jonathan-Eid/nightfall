@@ -1,0 +1,23 @@
+#version 450
+// Deterministic NV12 test pattern for meteor_vaapi_zero_copy_bench.cpp. Must
+// match pattern_byte() there: the CPU-copy path writes the same bytes.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) writeonly buffer Nv12 { uint words[]; };
+layout(push_constant) uniform Parameters { uint width; uint height; uint pitch_words; uint uv_offset_words; uint frame; } p;
+
+uint pattern_byte(uint x, uint y, uint plane) {
+    return (x * 3u + y * 5u + p.frame * 7u + plane * 91u + ((x >> 6u) ^ (y >> 6u)) * 29u) & 255u;
+}
+
+void main() {
+    const uint word = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (word * 4u >= p.width || y >= p.height) return;
+    uint luma = 0u;
+    for (uint i = 0u; i < 4u; ++i) luma |= pattern_byte(word * 4u + i, y, 0u) << (8u * i);
+    words[y * p.pitch_words + word] = luma;
+    if (y < p.height / 2u) {
+        uint chroma = 0u;
+        for (uint i = 0u; i < 4u; ++i) chroma |= pattern_byte(word * 4u + i, y, 1u) << (8u * i);
+        words[p.uv_offset_words + y * p.pitch_words + word] = chroma;
+    }
+}

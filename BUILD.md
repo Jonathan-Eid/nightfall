@@ -402,6 +402,12 @@ See [Meteor setup and GPU selection](meteor/README.md) for the **PCVR encoder**
 tray menu, required host drivers and current control limitations. Its FFmpeg
 encoder runtime is bundled; GPU drivers are not. The guarded standalone AMD
 probe is documented in [the AMD XR plan](docs/plans/active/meteor-amd-xr-encoding.md).
+The same VA-API backend runs on Intel Arc with a pipelined, zero-copy NV12 path
+that streams full Quest 3 resolution at 90 and 120 Hz; see
+[Intel 90/120 Hz](docs/research/meteor-xr-intel-120hz.md) for the bottleneck
+breakdown, the zero-copy traps, `test/measure_xr_stageviewer.py` (end-to-end
+per-stage frame rates) and `test/meteor_vaapi_zero_copy_bench.cpp` (byte-identity
+check of zero-copy against the copy path).
 The NVIDIA probes below retain their existing defaults.
 
 The host layer compatibility suite checks advertised capabilities, real

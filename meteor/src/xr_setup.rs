@@ -43,6 +43,9 @@ fn automatic_config(text: &str, enabled: bool) -> io::Result<String> {
     Ok(document.to_string())
 }
 
+// Kept for config compatibility; the Setup window no longer exposes the
+// Steam launcher and automatic-launch controls.
+#[allow(dead_code)]
 pub fn set_automatic(enabled: bool) -> io::Result<()> {
     let path=crate::config::config_path();
     let original=read_config(&path)?;

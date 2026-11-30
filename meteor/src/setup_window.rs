@@ -1,5 +1,5 @@
-//! The Setup window (Linux and Windows): the built-in host, PCVR, Steam launch
-//! options (Linux) and VDA in one place, with Install All for a single click.
+//! The Setup window (Linux and Windows): the built-in host, Monado XR and VDA
+//! in one place, with Install All for a single click.
 //! On Windows it also shows what the installer set up — VB-CABLE, the virtual
 //! display driver, the firewall rules — and fixes what's missing.
 //!
@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui;
-use serde::Deserialize;
 
 use crate::download::{Download, LICENCE_URL};
 use crate::host::{self, Choice};
@@ -72,7 +71,7 @@ pub fn run(socket: Option<PathBuf>) -> i32 {
     let shared = Arc::new(Shared { socket, ..Shared::default() });
     let runtime = tokio::runtime::Handle::current();
     let refresh = shared.clone();
-    std::thread::spawn(move || refresh.refresh(true));
+    std::thread::spawn(move || refresh.refresh());
     let models = shared.clone();
     // Downloads started from here run in Meteor: follow their progress.
     std::thread::spawn(move || {
@@ -91,7 +90,7 @@ pub fn run(socket: Option<PathBuf>) -> i32 {
             .with_icon(egui::IconData { rgba, width: 128, height: 128 }),
         ..Default::default()
     };
-    let window = Window { shared: shared.clone(), runtime, frames: 0, steam_method: None };
+    let window = Window { shared: shared.clone(), runtime, frames: 0 };
     let Some(font) = system_font() else {
         eprintln!("Can't open the Setup window: no system font found");
         return 1;
@@ -149,7 +148,6 @@ pub(crate) fn fonts_from(font: Vec<u8>) -> egui::FontDefinitions {
 enum Row {
     Pcvr,
     Host,
-    Steam,
     Vda,
     Models,
     #[cfg(windows)]
@@ -158,26 +156,6 @@ enum Row {
     Display,
     #[cfg(windows)]
     Firewall,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-#[cfg_attr(windows, allow(dead_code))] // Steam launch options are Linux's
-enum SteamMethod {
-    #[default]
-    LaunchOptions,
-    Automatic,
-}
-#[cfg_attr(windows, allow(dead_code))]
-impl SteamMethod {
-    fn selected(automatic: bool) -> Self {
-        if automatic {Self::Automatic} else {Self::LaunchOptions}
-    }
-    fn label(self) -> &'static str {
-        match self {
-            Self::LaunchOptions => "Steam launch options (Default)",
-            Self::Automatic => "Automatic XR (Experimental)",
-        }
-    }
 }
 
 /// What each row reads from disk.
@@ -192,7 +170,6 @@ struct Status {
     /// Another host is running here. One that's only installed doesn't count:
     /// nothing would answer the headset if Install All left it at that.
     other_host: bool,
-    steam: Option<SteamStatus>,
     /// None: this GPU can't use TensorRT, so VDA isn't offered here.
     vda: Option<VdaStatus>,
     /// From the running Meteor; empty when Setup runs without one.
@@ -267,19 +244,6 @@ struct VdaStatus {
     bytes: u64,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-struct SteamStatus {
-    total: u32,
-    ready: u32,
-    error: Option<String>,
-    game_running: bool,
-    automatic_available: bool,
-    automatic_selected: bool,
-    automatic_configured: bool,
-    steam_restart_required: bool,
-}
-
 #[derive(Default)]
 struct Shared {
     /// The running Meteor's control socket (control.rs).
@@ -295,7 +259,7 @@ struct Shared {
 
 impl Shared {
     #[cfg(windows)]
-    fn refresh(&self, _with_steam: bool) {
+    fn refresh(&self) {
         let config = crate::config::load();
         let state = host::load_state();
         let models = config.models_dir.clone().unwrap_or_else(crate::config::default_models_dir);
@@ -308,7 +272,6 @@ impl Shared {
             host_chosen: state.choice == Choice::Bundled,
             host_available: host::binary(&config).is_some(),
             other_host: !host::other_hosts(None).is_empty(),
-            steam: None,
             vda: crate::download::plan(&models).ok().map(|plan| VdaStatus { ready: plan.is_empty(), bytes: plan.bytes() }),
             models: self.status.lock().unwrap().models.clone(),
             windows: windows_status(),
@@ -318,39 +281,18 @@ impl Shared {
     }
 
     #[cfg(not(windows))]
-    fn refresh(&self, with_steam: bool) {
+    fn refresh(&self) {
         let config = crate::config::load();
         let root = config.xr.runtime_root();
         let state = host::load_state();
         let models = config.models_dir.clone().unwrap_or_else(crate::config::default_models_dir);
-        let mut steam = if with_steam {
-            steam_tool(&root).map(|tool| steam_command(&tool, "status"))
-        } else {
-            self.status.lock().unwrap().steam.clone()
-        };
-        if let Some(steam)=steam.as_mut() {
-            steam.automatic_selected=config.xr.automatic_launch;
-            let tool=root.join("tools/meteor_steam_environment.py");
-            steam.automatic_available=tool.is_file() && std::fs::read(root.join("xr-runtime/manifest.json")).ok()
-                .and_then(|bytes|serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .is_some_and(|value|value["ipc_socket"]=="nightfall-meteor/monado_comp_ipc");
-            if steam.automatic_available {
-                if let Ok(output)=Command::new("/usr/bin/python3").arg(tool).arg("status").stdin(Stdio::null()).output() {
-                    if let Ok(value)=serde_json::from_slice::<serde_json::Value>(&output.stdout) {
-                        steam.automatic_configured=config.xr.automatic_launch && value["configured"]==true;
-                        steam.steam_restart_required=value["steam_restart_required"]==true;
-                    }
-                }
-            }
-        }
         let status = Status {
             loaded: true,
             pcvr_in_build: crate::xr_setup::bundle().is_ok(),
-            pcvr_ready: config.xr.enabled && root.join("xr-runtime/manifest.json").is_file() && steam_tool(&root).is_some(),
+            pcvr_ready: config.xr.enabled && root.join("xr-runtime/manifest.json").is_file(),
             host_chosen: state.choice == Choice::Bundled,
             host_available: host::binary(&config).is_some() || host::RELEASE.is_some(),
             other_host: !host::other_hosts(None).is_empty(),
-            steam,
             vda: crate::download::plan(&models).ok().map(|plan| VdaStatus { ready: plan.is_empty(), bytes: plan.bytes() }),
             models: self.status.lock().unwrap().models.clone(),
         };
@@ -374,7 +316,7 @@ impl Shared {
         if let Err(error) = result {
             self.errors.lock().unwrap().push((row, error));
         }
-        self.refresh(false);
+        self.refresh();
     }
 
     fn begin(&self, row: Row, text: &str) {
@@ -387,7 +329,7 @@ impl Shared {
             log::warn!("Setup {row:?}: {error}");
             self.errors.lock().unwrap().push((row, error));
         }
-        self.refresh(true);
+        self.refresh();
         *self.working.lock().unwrap() = None;
     }
 
@@ -480,37 +422,6 @@ impl Shared {
         self.finish(Row::Host, result);
     }
 
-    #[cfg(not(windows))]
-    fn steam_options(&self, action: &'static str) {
-        let config=crate::config::load();
-        let root=config.xr.runtime_root();
-        let automatic=matches!(action,"automatic_install"|"automatic_remove");
-        self.begin(Row::Steam,if automatic {"Updating experimental XR setup"} else {"Closing Steam and updating its games"});
-        let result=(|| -> Result<(),String> {
-            if automatic {
-                apply_automatic_setup(&root,action=="automatic_install")?;
-                self.restart.store(true,Ordering::Relaxed);
-                return Ok(());
-            }
-            // Choosing the default method restores automatic launcher changes
-            // before updating the per-game wrappers. Apply is explicit; merely
-            // browsing the selector never changes runtime or Steam settings.
-            if action=="launch_options" && config.xr.automatic_launch {
-                let tool=steam_tool(&root).ok_or_else(||"Install PCVR first".to_string())?;
-                let current=steam_command(&tool,"status");
-                if let Some(error)=current.error {return Err(error);}
-                if current.game_running {return Err("Close the running game before changing the XR launch method".into());}
-                apply_automatic_setup(&root,false)?;
-                self.restart.store(true,Ordering::Relaxed);
-                if current.total==0 {return Ok(());}
-            }
-            let tool=steam_tool(&root).ok_or_else(||"Install PCVR first".to_string())?;
-            let reply=steam_command(&tool,if action=="launch_options" {"add"} else {action});
-            reply.error.map_or(Ok(()),Err)
-        })();
-        self.finish(Row::Steam,result);
-    }
-
     fn install_vda(&self) {
         self.begin(Row::Vda, "Downloading");
         let config = crate::config::load();
@@ -524,16 +435,14 @@ impl Shared {
         self.finish(Row::Vda, result);
     }
 
-    /// Everything this PC can use, in the order that needs: PCVR before the
-    /// launch options that point at it. A failure doesn't stop the other rows.
+    /// Everything Install All can do, in dependency order. A failure doesn't
+    /// stop the other rows.
     fn install_all(&self, runtime: &tokio::runtime::Handle) {
         let status = self.status.lock().unwrap().clone();
         for row in install_all_rows(&status) {
             match row {
                 Row::Pcvr => self.install_pcvr(runtime),
                 Row::Host => self.use_host(Choice::Bundled),
-                #[cfg(not(windows))]
-                Row::Steam => self.steam_options("launch_options"),
                 Row::Vda => self.install_vda(),
                 _ => {}
             }
@@ -542,7 +451,7 @@ impl Shared {
 }
 
 /// What Install All does here. It never replaces a host the user already has,
-/// and leaves out what's already done. Steam is decided after PCVR installs.
+/// and leaves out what's already done.
 fn install_all_rows(status: &Status) -> Vec<Row> {
     let mut rows = Vec::new();
     if status.pcvr_in_build && !status.pcvr_ready {
@@ -550,11 +459,6 @@ fn install_all_rows(status: &Status) -> Vec<Row> {
     }
     if status.host_available && !status.host_chosen && !status.other_host {
         rows.push(Row::Host);
-    }
-    // Windows games are added to PCVR by the installer, not by Steam launch options.
-    let steam_done = status.steam.as_ref().is_some_and(|s| s.error.is_none() && (s.automatic_configured || (s.total > 0 && s.ready == s.total)));
-    if cfg!(not(windows)) && status.pcvr_in_build && !steam_done {
-        rows.push(Row::Steam);
     }
     if status.vda.as_ref().is_some_and(|vda| !vda.ready) {
         rows.push(Row::Vda);
@@ -570,36 +474,6 @@ fn set_xr_enabled(on: bool) -> std::io::Result<()> {
     let mut document: toml_edit::DocumentMut = text.parse().map_err(std::io::Error::other)?;
     document["xr"]["enabled"] = toml_edit::value(on);
     std::fs::write(path, document.to_string())
-}
-
-#[cfg(not(windows))]
-fn apply_automatic_setup(root: &std::path::Path, install: bool) -> Result<(),String> {
-    let output=Command::new("/usr/bin/python3").arg(root.join("tools/meteor_steam_environment.py"))
-        .arg(if install {"install"}else{"remove"}).arg("--root").arg(root)
-        .stdin(Stdio::null()).output().map_err(|error|error.to_string())?;
-    if !output.status.success() {
-        let value=serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap_or_default();
-        return Err(value["error"].as_str().unwrap_or("Steam launcher could not be changed; externally edited entries and backups were preserved").to_string());
-    }
-    crate::xr_setup::set_automatic(install).map_err(|error|error.to_string())
-}
-
-#[cfg(not(windows))]
-fn steam_tool(root: &std::path::Path) -> Option<PathBuf> {
-    let tool = root.join("tools/meteor_steam_options.py");
-    tool.is_file().then_some(tool)
-}
-
-#[cfg(not(windows))]
-fn steam_command(tool: &std::path::Path, action: &str) -> SteamStatus {
-    let output = Command::new("/usr/bin/python3").arg(tool).arg(action).stdin(Stdio::null()).output();
-    match output {
-        Ok(output) => serde_json::from_slice(&output.stdout).unwrap_or_else(|_| SteamStatus {
-            error: Some(String::from_utf8_lossy(&output.stderr).chars().take(300).collect()),
-            ..Default::default()
-        }),
-        Err(error) => SteamStatus { error: Some(error.to_string()), ..Default::default() },
-    }
 }
 
 /// Makes VDA the depth model on the next start.
@@ -637,8 +511,6 @@ struct Window {
     shared: Arc<Shared>,
     runtime: tokio::runtime::Handle,
     frames: u32,
-    #[cfg_attr(windows, allow(dead_code))]
-    steam_method: Option<SteamMethod>,
 }
 
 impl Window {
@@ -753,9 +625,6 @@ impl eframe::App for Window {
             if clicked {
                 self.spawn(|shared, runtime| shared.install_all(runtime));
             }
-            if rows.contains(&Row::Steam) {
-                ui.small("Closes and reopens Steam to add the launch options.");
-            }
             if let Some(note) = install_all_note(&status) {
                 ui.horizontal_wrapped(|ui| {
                     ui.small(note);
@@ -767,12 +636,12 @@ impl eframe::App for Window {
 
             #[cfg(windows)]
             if !status.pcvr_in_build && status.loaded {
-                self.row(ui, Row::Pcvr, "PCVR", "Play your Steam VR games in the headset", "Not set up", busy, |ui| {
+                self.row(ui, Row::Pcvr, "PCVR", "Installs the XR runtime to play PC VR in the headset", "Not set up", busy, |ui| {
                     ui.small("Reinstall Meteor with \"Set up PCVR\" ticked");
                 });
             }
             if status.pcvr_in_build {
-                self.row(ui, Row::Pcvr, "PCVR", "Play your Steam VR games in the headset", if status.pcvr_ready { "Installed" } else { "Not installed" }, busy, |ui| {
+                self.row(ui, Row::Pcvr, if cfg!(windows) { "PCVR" } else { "Monado XR" }, "Installs the XR runtime to play PC VR in the headset", if status.pcvr_ready { "Installed" } else { "Not installed" }, busy, |ui| {
                     if status.pcvr_ready {
                         if ui.button("Turn off").clicked() {
                             self.spawn(|shared, _| shared.turn_off_pcvr());
@@ -802,53 +671,6 @@ impl eframe::App for Window {
 
             #[cfg(windows)]
             self.windows_rows(ui, &status, busy);
-
-            #[cfg(not(windows))]
-            if status.pcvr_in_build {
-                let steam_state = match &status.steam {
-                    None => "Needs PCVR".to_string(),
-                    Some(steam) if steam.total == 0 => "No VR games found".to_string(),
-                    Some(steam) => format!("{} of {} games", steam.ready, steam.total),
-                };
-                let steam = status.steam.clone().unwrap_or_default();
-                let method=self.steam_method.get_or_insert_with(||SteamMethod::selected(steam.automatic_selected));
-                ui.add_enabled_ui(!busy,|ui| { ui.horizontal(|ui| {
-                    ui.label("Steam XR method:");
-                    egui::ComboBox::from_id_salt("steam_xr_method").selected_text(method.label()).show_ui(ui,|ui| {
-                        ui.selectable_value(method,SteamMethod::LaunchOptions,SteamMethod::LaunchOptions.label());
-                        ui.add_enabled_ui(steam.automatic_available,|ui| {
-                            ui.selectable_value(method,SteamMethod::Automatic,SteamMethod::Automatic.label());
-                        }).response.on_hover_text("Experimental automatic launch requires the updated PCVR runtime and native Steam.");
-                    });
-                }); });
-                let method=*method;
-                match method {
-                    SteamMethod::LaunchOptions => {
-                        self.row(ui,Row::Steam,"Steam launch options","Default method: update launch options for your VR games",&steam_state,busy,|ui| {
-                            if ui.add_enabled(status.steam.is_some() && (steam.total>0 || steam.automatic_selected),egui::Button::new("Update launch options")).clicked() {
-                                self.spawn(|shared,_|shared.steam_options("launch_options"));
-                            }
-                            if !steam.automatic_selected && steam.ready>0 && ui.button("Remove").clicked() {
-                                self.spawn(|shared,_|shared.steam_options("remove"));
-                            }
-                        });
-                        ui.small("Closes and reopens Steam. Switching back restores the experimental launcher changes; game-specific options are kept.");
-                    }
-                    SteamMethod::Automatic => {
-                        let state=if steam.automatic_configured {
-                            if steam.steam_restart_required {"Restart Steam to apply"} else {"Enabled"}
-                        } else {"Not enabled"};
-                        self.row(ui,Row::Steam,"Automatic XR (Experimental)","Set up Steam once instead of adding Meteor options to each game",state,busy,|ui| {
-                            if !steam.automatic_configured && ui.add_enabled(steam.automatic_available,egui::Button::new("Enable experimental method")).clicked() {
-                                self.spawn(|shared,_|shared.steam_options("automatic_install"));
-                            }
-                        });
-                        ui.small("Restarts Meteor when you close Setup. Restart Steam afterward. Native Steam only; existing game options stay.");
-                        ui.small("For testing, remove Meteor's wrapper from one game's launch options. Keep its other flags and mods.");
-                    }
-                }
-
-            }
 
             if let Some(vda) = &status.vda {
                 let vda_state = if vda.ready { "Installed".to_string() } else { format!("{} download", gigabytes(vda.bytes)) };
@@ -978,32 +800,13 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn install_all_on_windows_has_no_steam_step() {
+    fn install_all_on_windows() {
         assert_eq!(install_all_rows(&fresh()), [Row::Pcvr, Row::Host, Row::Vda]);
     }
 
     #[test]
-    fn steam_method_defaults_to_original_and_preserves_explicit_experimental_selection() {
-        assert_eq!(SteamMethod::default(),SteamMethod::LaunchOptions);
-        assert_eq!(SteamMethod::selected(false),SteamMethod::LaunchOptions);
-        assert_eq!(SteamMethod::selected(true),SteamMethod::Automatic);
-        assert!(SteamMethod::LaunchOptions.label().contains("Default"));
-        assert!(SteamMethod::Automatic.label().contains("Experimental"));
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn automatic_steam_setup_does_not_add_per_game_wrappers_again() {
-        let mut status=fresh();
-        status.pcvr_ready=true;
-        status.steam=Some(SteamStatus {automatic_configured:true,..Default::default()});
-        assert!(!install_all_rows(&status).contains(&Row::Steam));
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn install_all_covers_a_fresh_pc_with_pcvr_before_steam() {
-        assert_eq!(install_all_rows(&fresh()), [Row::Pcvr, Row::Host, Row::Steam, Row::Vda]);
+    fn install_all_covers_a_fresh_pc() {
+        assert_eq!(install_all_rows(&fresh()), [Row::Pcvr, Row::Host, Row::Vda]);
     }
 
     #[test]
@@ -1018,13 +821,10 @@ mod tests {
         let status = Status {
             pcvr_ready: true,
             host_chosen: true,
-            steam: Some(SteamStatus { total: 3, ready: 3, error: None, ..Default::default() }),
             vda: None,
             ..fresh()
         };
         assert!(install_all_rows(&status).is_empty());
-        let status = Status { steam: Some(SteamStatus { total: 3, ready: 1, error: None, ..Default::default() }), ..status };
-        assert_eq!(install_all_rows(&status), [Row::Steam]);
     }
 
     #[test]

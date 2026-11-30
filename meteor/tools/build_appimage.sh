@@ -172,7 +172,7 @@ install -m644 "$WORK/stage/libgomp-copyright.txt" "$WORK/stage/GPL-3.txt" "$WORK
     echo
     echo "=========================================================================="
     echo "ZipDepth"
-    cat "$REPO/tools/ZipDepth/LICENSE"
+    cat "$REPO/licences/zipdepth.txt"
     echo
     echo "=========================================================================="
     echo "NVIDIA TensorRT headers"

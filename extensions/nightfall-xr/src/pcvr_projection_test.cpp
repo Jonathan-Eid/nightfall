@@ -734,8 +734,9 @@ void NightfallXrProjectionTest::initialize_meteor_controllers() {
 	controller_haptic=action("haptic");
 	controller_apply_haptic=reinterpret_cast<PFN_xrApplyHapticFeedback>(api->get_instance_proc_addr("xrApplyHapticFeedback"));
 	controller_stop_haptic=reinterpret_cast<PFN_xrStopHapticFeedback>(api->get_instance_proc_addr("xrStopHapticFeedback"));
-	const char *names[7]={"ax_button","primary_click","ax_touch","primary_touch","trigger_touch","by_button","by_touch"};
-	for(int i=0;i<7;++i) controller_buttons[i]=action(names[i]);
+	constexpr std::array names={"ax_button","primary_click","ax_touch","primary_touch","trigger_touch","by_button","by_touch","menu_button"};
+	static_assert(names.size()==std::tuple_size_v<decltype(controller_buttons)>);
+	for(size_t i=0;i<controller_buttons.size();++i) controller_buttons[i]=action(names[i]);
 	controller_bool=reinterpret_cast<PFN_xrGetActionStateBoolean>(api->get_instance_proc_addr("xrGetActionStateBoolean"));
 	controller_vector=reinterpret_cast<PFN_xrGetActionStateVector2f>(api->get_instance_proc_addr("xrGetActionStateVector2f"));
 	XrAction poses[2]={action("grip_pose"),action("aim_pose")};
@@ -823,7 +824,9 @@ void NightfallXrProjectionTest::publish_meteor_tracking() {
 						out.flags|=8; out.stick={stick.currentState.x,stick.currentState.y};
 					}
 				}
-				if(controller_bool) for(int i=0;i<7;++i) if(controller_buttons[i]) {
+				if(controller_bool) for(size_t i=0;i<controller_buttons.size();++i) if(controller_buttons[i]) {
+					// Godot's right-hand menu action may be bound to Meta's system button.
+					if(i==METEOR_CONTROLLER_MENU_INDEX && hand!=0) continue;
 					query.action=controller_buttons[i]; XrActionStateBoolean button{XR_TYPE_ACTION_STATE_BOOLEAN};
 					if(XR_SUCCEEDED(controller_bool(session,&query,&button)) && button.isActive && button.currentState) out.buttons|=1u<<i;
 				}

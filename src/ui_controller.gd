@@ -764,9 +764,9 @@ func _refresh_display_switch_row() -> void:
 		has_real = true
 	if not has_real or (names.size() == 1 and names.has("Display")):
 		names = trio.duplicate()
-	if not String(main.settings.chosen_output_name).is_empty() and not names.has(String(main.settings.chosen_output_name)):
-		main.settings.chosen_output_name = ""
-		main.state_manager.save_app_state()
+	# The last display picked stays the preference even while it is
+	# disconnected or renamed; the host falls back to a live display for
+	# that session instead of this client forgetting the choice.
 	for name in names:
 		var btn := make_action_btn(name)
 		btn.name = "SwitchDisplay_%s" % name

@@ -14,7 +14,7 @@ static void meteor_controller_close(void *module) { dlclose(module); }
 #include <stdlib.h>
 #include <stdio.h>
 // Diagnostic profiles: original WinMR stand-in and partial native Touch.
-// Extended Touch forwards sticks/A-X/B-Y/touches; menu/system stay local.
+// Extended Touch forwards sticks/A-X/B-Y/touches and left Menu, not right System.
 // Haptics are opt-in, bounded and queued; output callbacks never do socket I/O.
 static enum xrt_input_name meteor_touch_inputs[]={
     XRT_INPUT_TOUCH_GRIP_POSE,XRT_INPUT_TOUCH_AIM_POSE,
@@ -22,6 +22,7 @@ static enum xrt_input_name meteor_touch_inputs[]={
     XRT_INPUT_TOUCH_THUMBSTICK,XRT_INPUT_TOUCH_THUMBSTICK_CLICK,XRT_INPUT_TOUCH_THUMBSTICK_TOUCH,
     XRT_INPUT_TOUCH_X_CLICK,XRT_INPUT_TOUCH_X_TOUCH,XRT_INPUT_TOUCH_A_CLICK,XRT_INPUT_TOUCH_A_TOUCH,XRT_INPUT_TOUCH_TRIGGER_TOUCH,
     XRT_INPUT_TOUCH_Y_CLICK,XRT_INPUT_TOUCH_Y_TOUCH,XRT_INPUT_TOUCH_B_CLICK,XRT_INPUT_TOUCH_B_TOUCH,
+    XRT_INPUT_TOUCH_MENU_CLICK,
 };
 static enum xrt_output_name meteor_touch_outputs[]={XRT_OUTPUT_NAME_TOUCH_HAPTIC};
 struct meteor_controller_bridge {
@@ -87,8 +88,11 @@ static bool meteor_controller_update(struct meteor_controller_bridge *b,struct x
             input->active=b->query_v2 && (flags&4) && ((input->name==XRT_INPUT_TOUCH_Y_CLICK)==(b->hand==0)); input->value.boolean=input->active && (buttons&32); break;
         case XRT_INPUT_TOUCH_Y_TOUCH: case XRT_INPUT_TOUCH_B_TOUCH:
             input->active=b->query_v2 && (flags&4) && ((input->name==XRT_INPUT_TOUCH_Y_TOUCH)==(b->hand==0)); input->value.boolean=input->active && (buttons&64); break;
+        case XRT_INPUT_TOUCH_MENU_CLICK:
+            input->active=b->query_v2 && (flags&4) && b->hand==0;
+            input->value.boolean=input->active && (buttons&(1u<<7)); break;
         case XRT_INPUT_WMR_SQUEEZE_CLICK: input->active=(flags&4)!=0; input->value.boolean=values[1]>.5f; break;
-        default: break; // Menu remains local; no synthetic button presses.
+        default: break;
         }
     }
     fprintf(stderr,"METEOR_CONTROLLER_INPUT hand=%u flags=%u trigger=%.3f squeeze=%.3f\n",b->hand,flags,values[0],values[1]);

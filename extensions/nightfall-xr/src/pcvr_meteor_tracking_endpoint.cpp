@@ -120,7 +120,9 @@ void MeteorTrackingEndpoint::run(uint16_t port) {
                 }
                 if(!sample.epoch || input_sequence==UINT64_MAX) break;
                 sample.controllers.sequence=input_sequence++;
-                auto packet=MeteorControllerWire::encode(sample.controllers,!std::memcmp(request.data(),"NFXJ",4));
+                const bool extended=!std::memcmp(request.data(),"NFXJ",4);
+                const bool include_menu=extended && (meteor_xr_le(request.data()+8,8)&METEOR_CONTROLLER_REQUEST_MENU);
+                auto packet=MeteorControllerWire::encode(sample.controllers,extended,include_menu);
                 if(!io(peer,packet.data(),packet.size(),true,deadline)) break;
                 last_input_ns=sample.controllers.client_ns;
             } else if (!std::memcmp(request.data(),"NFXP",4)) {

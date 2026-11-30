@@ -36,6 +36,7 @@ int main(int argc, char **argv) {
             if(argc==3) { state.poses[0]+=.03f*std::sin(double(s.client_ns)*1e-9*7); state.squeeze=float((s.client_ns/100000000)%3)*.5f; }
             std::copy(state.poses.begin(),state.poses.begin()+7,state.poses.begin()+7);
             state.flags|=8; state.stick={hand==0 ? -.5f : .5f,.25f}; state.buttons=31;
+            if(hand==0) state.buttons|=128; // Synthetic left Menu held.
             if(argc==3) { state.stick[0]=float(std::sin(double(s.client_ns)*1e-9*6))*(hand==0 ? -1.f : 1.f); state.buttons=((s.client_ns/100000000)%2) ? 31 : 0; }
         }
         if (argc==3) s.pose[0]+=.05f*std::sin(double(s.client_ns)*1e-9*3.0);

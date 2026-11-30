@@ -133,7 +133,7 @@ private:
 	PFN_xrGetActionStateBoolean controller_bool=nullptr;
 	PFN_xrGetActionStateVector2f controller_vector=nullptr;
 	XrAction controller_stick=XR_NULL_HANDLE;
-	XrAction controller_buttons[7]{};
+	std::array<XrAction,METEOR_CONTROLLER_MENU_INDEX+1> controller_buttons{};
 	XrAction controller_haptic=XR_NULL_HANDLE;
 	PFN_xrApplyHapticFeedback controller_apply_haptic=nullptr;
 	PFN_xrStopHapticFeedback controller_stop_haptic=nullptr;

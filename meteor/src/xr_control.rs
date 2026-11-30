@@ -153,7 +153,7 @@ impl Negotiation {
                 if bitrate_mbps != 0 && !(8..=1000).contains(&bitrate_mbps) {
                     return Ok(self.reply(Some("unsupported_bitrate")));
                 }
-                let codec = "h264".into();
+                let codec = codec.unwrap_or_else(|| "h264".into());
                 if codec != "h264" && codec != "h265" { return Ok(self.reply(Some("unsupported_codec"))); }
                 self.bitrate_mbps = bitrate_mbps;
                 self.codec = codec;

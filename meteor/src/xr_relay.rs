@@ -740,6 +740,17 @@ mod tests {
                 sequence
             );
         }
+        let mut request = [0; 32];
+        request[..4].copy_from_slice(b"NFXJ");
+        request[4] = 1;
+        request[6] = 32;
+        request[8] = 1; // Host accepts the left Menu bit.
+        bounded(tracking.write_all(&request)).await.unwrap();
+        let mut response = [0; 192];
+        bounded(tracking.read_exact(&mut response)).await.unwrap();
+        assert_eq!(&response[..4], b"NFXJ");
+        assert_eq!(u32::from_le_bytes(response[44..48].try_into().unwrap()), 128);
+        assert_eq!(&response[124..128], &[0; 4]);
         bounded(video.write_all(&frame(2, true))).await.unwrap();
         let mut end = [0; 12];
         bounded(video.read_exact(&mut end)).await.unwrap();

@@ -58,10 +58,20 @@ int main() {
         auto invalid=controllers;
         if(field==0) invalid.hands[0].stick[0]=1.1f;
         if(field==1) invalid.hands[0].stick[1]=std::numeric_limits<float>::quiet_NaN();
-        if(field==2) invalid.hands[0].buttons=128;
+        if(field==2) invalid.hands[0].buttons=256;
         if(field==3) invalid.hands[0].flags=7;
         assert(!MeteorControllerWire::valid(invalid));
     }
+    auto invalid_menu=controllers;
+    invalid_menu.hands[1].flags=7;
+    invalid_menu.hands[1].buttons=128;
+    assert(!MeteorControllerWire::valid(invalid_menu));
+    invalid_menu=controllers;
+    invalid_menu.hands[0].flags=1;
+    invalid_menu.hands[0].trigger=invalid_menu.hands[0].squeeze=0;
+    invalid_menu.hands[0].stick={};
+    invalid_menu.hands[0].buttons=128;
+    assert(!MeteorControllerWire::valid(invalid_menu));
     MeteorHeadsetOptics optics;
     optics.epoch=42;
     optics.eyes={-.032f,0,0,0,0,0,1,-.8f,.7f,.75f,-.65f,

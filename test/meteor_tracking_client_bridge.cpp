@@ -124,6 +124,7 @@ struct Client {
             MeteorControllerSample input; uint64_t input_ns=0;
             if(input_enabled) {
                 auto request_input=request(full_input ? "NFXJ" : "NFXI"); std::array<uint8_t,MeteorControllerWire::size> packet_input{};
+                if(full_input) meteor_xr_put(request_input.data()+8,METEOR_CONTROLLER_REQUEST_MENU,8);
                 if(!io(request_input.data(),request_input.size(),true,deadline) || !io(packet_input.data(),packet_input.size(),false,deadline) ||
                     !input_wire.accept(packet_input,input) || input.epoch!=incoming.epoch || !clock.to_host(input.client_ns,input_ns)) break;
                 uint64_t now=now_ns(); if((input_ns>now ? input_ns-now : now-input_ns)>250000000+clock.uncertainty_ns()) break;

@@ -4,12 +4,16 @@ struct MeteorInputProbe {
     XrInstance instance;
     XrSession session;
     XrActionSet set=XR_NULL_HANDLE;
-    XrAction actions[2]{};
+    static constexpr const char *action_names[]={"stick_click","by_click","menu"};
+    static constexpr unsigned action_bits[]={2,32,128};
+    static constexpr int action_count=3;
+    static constexpr int menu_action=2;
+    XrAction actions[action_count]{};
     XrAction haptic=XR_NULL_HANDLE;
     XrPath hands[2]{};
     bool enabled=false;
     bool observing=false;
-    int previous[2][2]={{-1,-1},{-1,-1}};
+    int previous[2][action_count]={{-1,-1,-1},{-1,-1,-1}};
     MeteorInputProbe(XrInstance inst,XrSession sess):instance(inst),session(sess) {
         observing=std::getenv("METEOR_XR_OBSERVE_INPUT")!=nullptr;
         enabled=observing || std::getenv("METEOR_CONTROLLER_FIXTURE")!=nullptr;
@@ -20,15 +24,16 @@ struct MeteorInputProbe {
         std::strcpy(si.actionSetName,"controller_proof"); std::strcpy(si.localizedActionSetName,"Controller proof");
         check(xrCreateActionSet(instance,&si,&set),"input action set");
         std::vector<XrActionSuggestedBinding> bindings;
-        for(int a=0;a<2;++a) {
+        for(int a=0;a<action_count;++a) {
             XrActionCreateInfo ai{XR_TYPE_ACTION_CREATE_INFO};
-            std::strcpy(ai.actionName,a ? "menu" : "stick_click");
+            std::strcpy(ai.actionName,action_names[a]);
             std::strcpy(ai.localizedActionName,ai.actionName); ai.actionType=XR_ACTION_TYPE_BOOLEAN_INPUT;
             ai.countSubactionPaths=2; ai.subactionPaths=hands;
             check(xrCreateAction(set,&ai,&actions[a]),"input action");
             for(int h=0;h<2;++h) {
+                if(a==menu_action && h!=0) continue;
                 std::string path=h ? "/user/hand/right" : "/user/hand/left";
-                path+=a ? (h ? "/input/b/click" : "/input/y/click") : "/input/thumbstick/click";
+                path+=a==menu_action ? "/input/menu/click" : a==1 ? (h ? "/input/b/click" : "/input/y/click") : "/input/thumbstick/click";
                 XrPath p; check(xrStringToPath(instance,path.c_str(),&p),"binding path");
                 bindings.push_back({actions[a],p});
             }
@@ -66,20 +71,20 @@ struct MeteorInputProbe {
         XrActiveActionSet active{set,XR_NULL_PATH}; XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
         sync.countActiveActionSets=1; sync.activeActionSets=&active;
         XrResult result=xrSyncActions(session,&sync); check(result,"observe input sync");
-        for(int h=0;h<2;++h) for(int a=0;a<2;++a) {
+        for(int h=0;h<2;++h) for(int a=0;a<action_count;++a) {
             XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO}; gi.action=actions[a]; gi.subactionPath=hands[h];
             XrActionStateBoolean value{XR_TYPE_ACTION_STATE_BOOLEAN};
             check(xrGetActionStateBoolean(session,&gi,&value),"observe input state");
             int state=(value.isActive ? 2 : 0)+(value.currentState ? 1 : 0);
             if(state!=previous[h][a]) {
-                std::printf("APP_INPUT hand=%d action=%s active=%u value=%u\n",h,a ? "by_click" : "stick_click",value.isActive,value.currentState);
+                std::printf("APP_INPUT hand=%d action=%s active=%u value=%u\n",h,action_names[a],value.isActive,value.currentState);
                 previous[h][a]=state;
             }
         }
     }
     void run() {
         if(!enabled) return;
-        const unsigned phases[][2]={{0,0},{2,0},{0,0},{0,2},{0,0},{32,0},{0,32},{32,32},{2,2},{0,0}};
+        const unsigned phases[][2]={{0,0},{2,0},{0,0},{0,2},{0,0},{32,0},{0,32},{32,32},{2,2},{128,0},{0,128},{0,0}};
         for(const auto &phase:phases) {
             {std::ofstream file(std::getenv("METEOR_CONTROLLER_FIXTURE")); file<<phase[0]<<" "<<phase[1]<<"\n";}
             bool matched=false;
@@ -93,12 +98,13 @@ struct MeteorInputProbe {
                 sync.countActiveActionSets=1; sync.activeActionSets=&active;
                 XrResult result=xrSyncActions(session,&sync); check(result,"input sync");
                 matched=result==XR_SUCCESS;
-                for(int h=0;h<2;++h) for(int a=0;a<2;++a) {
+                for(int h=0;h<2;++h) for(int a=0;a<action_count;++a) {
                     XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO}; gi.action=actions[a]; gi.subactionPath=hands[h];
                     XrActionStateBoolean value{XR_TYPE_ACTION_STATE_BOOLEAN};
                     check(xrGetActionStateBoolean(session,&gi,&value),"get input state");
-                    const bool expected=(phase[h]&(a ? 32 : 2))!=0;
-                    matched=matched && value.isActive && bool(value.currentState)==expected;
+                    const bool active=a!=menu_action || h==0;
+                    const bool expected=active && (phase[h]&action_bits[a]);
+                    matched=matched && bool(value.isActive)==active && bool(value.currentState)==expected;
                     if(attempt==89) std::printf("INPUT_PROBE hand=%d action=%d active=%u value=%u expected=%d\n",h,a,value.isActive,value.currentState,expected);
                 }
                 XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO}; end.displayTime=frame.predictedDisplayTime; end.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;

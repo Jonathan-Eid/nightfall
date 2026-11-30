@@ -82,6 +82,17 @@ int main(int argc, char **argv) {
         io(fd, request.data(), request.size(), false);
         if (!memcmp(request.data(), "NFXQ", 4))
           break;
+        if (!memcmp(request.data(), "NFXJ", 4)) {
+          assert(meteor_xr_le(request.data() + 8, 8) == METEOR_CONTROLLER_REQUEST_MENU);
+          MeteorControllerSample controllers;
+          controllers.epoch = 9;
+          controllers.client_ns = 3000;
+          controllers.hands[0].flags = 7;
+          controllers.hands[0].buttons = METEOR_CONTROLLER_MENU_BIT;
+          auto response = MeteorControllerWire::encode(controllers, true, true);
+          io(fd, response.data(), response.size(), true);
+          continue;
+        }
         assert(!memcmp(request.data(), "NFXP", 4));
         MeteorTrackingSample sample;
         sample.epoch = 9;

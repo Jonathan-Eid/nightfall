@@ -206,7 +206,7 @@ class TrackingEndpointTests(unittest.TestCase):
                     buttons=ctypes.c_uint32(); flags=ctypes.c_uint32(); stamp=ctypes.c_uint64()
                     self.assertEqual(self.library.meteor_tracking_controller_v2(hand,time.monotonic_ns(),poses,values,
                         ctypes.byref(buttons),ctypes.byref(flags),ctypes.byref(stamp)),1)
-                    self.assertEqual(flags.value,15); self.assertEqual(buttons.value,31)
+                    self.assertEqual(flags.value,15); self.assertEqual(buttons.value,159 if hand==0 else 31)
                     self.assertEqual(list(values),[.25,.75,-.5 if hand==0 else .5,.25])
                 self.assertEqual(self.library.meteor_tracking_controller_v2(0,time.monotonic_ns()+1_000_000_000,
                     poses,values,ctypes.byref(buttons),ctypes.byref(flags),ctypes.byref(stamp)),0)
@@ -215,6 +215,19 @@ class TrackingEndpointTests(unittest.TestCase):
             finally:
                 self.library.meteor_tracking_stop_v1(context)
         self.assertEqual(self.child.wait(timeout=3),0)
+
+    def test_old_extended_request_still_receives_valid_buttons_when_menu_is_held(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2) as peer:
+            with peer.makefile("rb") as stream:
+                for sequence, features in enumerate((0, 1, 0)):
+                    peer.sendall(struct.pack("<4sHHQQQ", b"NFXJ", 1, 32, features, 0, 0))
+                    packet = stream.read(192)
+                    self.assertEqual(len(packet), 192)
+                    self.assertEqual(struct.unpack_from("<4sHHQQ", packet), (b"NFXJ", 2, 192, 42, sequence))
+                    self.assertEqual(struct.unpack_from("<I", packet, 44)[0], 159 if features else 31)
+                    self.assertEqual(struct.unpack_from("<I", packet, 124)[0], 31)
+                peer.sendall(struct.pack("<4sHHQQQ", b"NFXQ", 1, 32, 0, 0, 0))
+        self.assertEqual(self.child.wait(timeout=3), 0)
 
     def test_monado_bridge_disconnect_invalidates_pose(self):
         context = self.library.meteor_tracking_start_v1(str(self.port).encode())

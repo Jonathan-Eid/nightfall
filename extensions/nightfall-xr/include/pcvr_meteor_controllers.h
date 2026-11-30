@@ -1,11 +1,16 @@
 #pragma once
 #include "pcvr_meteor_wire.h"
+inline constexpr unsigned METEOR_CONTROLLER_MENU_INDEX=7;
+inline constexpr uint32_t METEOR_CONTROLLER_MENU_BIT=1u<<METEOR_CONTROLLER_MENU_INDEX;
+// NFXJ requests use bit 0 at byte 8 to opt in to receiving left Menu.
+// Older headsets ignore this field; older hosts send zero and reject bit 7.
+inline constexpr uint64_t METEOR_CONTROLLER_REQUEST_MENU=1;
 struct MeteorControllerState {
-    // Bit 0 grip pose valid, bit 1 aim pose valid, bit 2 analog inputs active.
+    // Bit 0 grip pose valid, bit 1 aim pose valid, bit 2 controls active, bit 3 stick active.
     uint32_t flags=0;
     float trigger=0, squeeze=0;
     std::array<float,2> stick{};
-    uint32_t buttons=0; // AX click, stick click, AX touch, stick touch, trigger touch, BY click, BY touch.
+    uint32_t buttons=0; // AX click, stick click, AX touch, stick touch, trigger touch, BY click, BY touch, left Menu.
     std::array<float,14> poses{0,0,0,0,0,0,1,0,0,0,0,0,0,1};
 };
 struct MeteorControllerSample {
@@ -20,8 +25,10 @@ public:
     static constexpr size_t size=192;
     static bool valid(const MeteorControllerSample &s) {
         if(!s.epoch || !s.client_ns) return false;
-        for(const auto &hand:s.hands) {
-            if(hand.flags>15 || hand.buttons>127 || ((hand.flags&4) && !(hand.flags&1)) || !std::isfinite(hand.trigger) || !std::isfinite(hand.squeeze) ||
+        for(size_t side=0;side<s.hands.size();++side) {
+            const auto &hand=s.hands[side];
+            const uint32_t button_mask=side==0 ? (METEOR_CONTROLLER_MENU_BIT<<1)-1 : METEOR_CONTROLLER_MENU_BIT-1;
+            if(hand.flags>15 || (hand.buttons&~button_mask) || ((hand.flags&4) && !(hand.flags&1)) || !std::isfinite(hand.trigger) || !std::isfinite(hand.squeeze) ||
                 hand.trigger<0 || hand.trigger>1 || hand.squeeze<0 || hand.squeeze>1 ||
                 (!(hand.flags&4) && (hand.trigger!=0 || hand.squeeze!=0))) return false;
             for(float v:hand.stick) if(!std::isfinite(v) || v< -1 || v>1) return false;
@@ -36,16 +43,19 @@ public:
         }
         return true;
     }
-    static std::array<uint8_t,size> encode(const MeteorControllerSample &s,bool version2=false) {
+    static std::array<uint8_t,size> encode(const MeteorControllerSample &s,bool version2=false,bool include_menu=false) {
         std::array<uint8_t,size> h{};
         std::memcpy(h.data(),version2 ? "NFXJ" : "NFXI",4); meteor_xr_put(h.data()+4,version2 ? 2 : 1,2); meteor_xr_put(h.data()+6,size,2);
         meteor_xr_put(h.data()+8,s.epoch,8); meteor_xr_put(h.data()+16,s.sequence,8); meteor_xr_put(h.data()+24,s.client_ns,8);
-        for(size_t eye=0;eye<2;++eye) {
-            uint8_t *p=h.data()+32+eye*80; const auto &hand=s.hands[eye]; meteor_xr_put(p,version2 ? hand.flags : hand.flags&7,4);
+        for(size_t side=0;side<s.hands.size();++side) {
+            uint8_t *p=h.data()+32+side*80; const auto &hand=s.hands[side]; meteor_xr_put(p,version2 ? hand.flags : hand.flags&7,4);
             auto put=[&](size_t offset,float value) { uint32_t bits; std::memcpy(&bits,&value,4); meteor_xr_put(p+offset,bits,4); };
             put(4,hand.trigger); put(8,hand.squeeze);
             for(size_t i=0;i<14;++i) put(16+i*4,hand.poses[i]);
-            if(version2) { meteor_xr_put(p+12,hand.buttons,4); put(72,hand.stick[0]); put(76,hand.stick[1]); }
+            if(version2) {
+                meteor_xr_put(p+12,include_menu ? hand.buttons : hand.buttons&~METEOR_CONTROLLER_MENU_BIT,4);
+                put(72,hand.stick[0]); put(76,hand.stick[1]);
+            }
         }
         return h;
     }

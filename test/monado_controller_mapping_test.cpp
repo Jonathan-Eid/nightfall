@@ -7,6 +7,7 @@ enum xrt_input_name {
     XRT_INPUT_TOUCH_THUMBSTICK_TOUCH,XRT_INPUT_TOUCH_X_CLICK,XRT_INPUT_TOUCH_X_TOUCH,
     XRT_INPUT_TOUCH_A_CLICK,XRT_INPUT_TOUCH_A_TOUCH,XRT_INPUT_TOUCH_TRIGGER_TOUCH,
     XRT_INPUT_TOUCH_Y_CLICK,XRT_INPUT_TOUCH_Y_TOUCH,XRT_INPUT_TOUCH_B_CLICK,XRT_INPUT_TOUCH_B_TOUCH,
+    XRT_INPUT_TOUCH_MENU_CLICK,
     XRT_INPUT_WMR_GRIP_POSE,XRT_INPUT_WMR_AIM_POSE,XRT_INPUT_WMR_TRIGGER_VALUE,XRT_INPUT_WMR_SQUEEZE_CLICK
 };
 enum xrt_output_name {XRT_OUTPUT_NAME_TOUCH_HAPTIC};
@@ -42,20 +43,25 @@ int main() {
             for(auto &input:inputs) if(input.name==name) return input;
             assert(false); return inputs[0];
         };
-        for(uint32_t bit:{2u,32u,64u}) {
+        for(uint32_t bit:{2u,32u,64u,128u}) {
             pressed=bit; valid=15;
             assert(meteor_controller_update(&bridge,&device));
             assert(button(XRT_INPUT_TOUCH_THUMBSTICK_CLICK).value.boolean==(bit==2));
+            assert(button(XRT_INPUT_TOUCH_MENU_CLICK).active==(hand==0));
+            assert(button(XRT_INPUT_TOUCH_MENU_CLICK).value.boolean==(hand==0 && bit==128));
             assert(button(hand ? XRT_INPUT_TOUCH_B_CLICK : XRT_INPUT_TOUCH_Y_CLICK).value.boolean==(bit==32));
             assert(button(hand ? XRT_INPUT_TOUCH_B_TOUCH : XRT_INPUT_TOUCH_Y_TOUCH).value.boolean==(bit==64));
             assert(!button(hand ? XRT_INPUT_TOUCH_Y_CLICK : XRT_INPUT_TOUCH_B_CLICK).active);
             pressed=0;
             assert(meteor_controller_update(&bridge,&device));
             assert(!button(XRT_INPUT_TOUCH_THUMBSTICK_CLICK).value.boolean);
+            assert(!button(XRT_INPUT_TOUCH_MENU_CLICK).value.boolean);
             assert(!button(hand ? XRT_INPUT_TOUCH_B_CLICK : XRT_INPUT_TOUCH_Y_CLICK).value.boolean);
         }
         valid=0;
         assert(meteor_controller_update(&bridge,&device));
         assert(!button(XRT_INPUT_TOUCH_THUMBSTICK_CLICK).active);
+        assert(!button(XRT_INPUT_TOUCH_MENU_CLICK).active);
+        assert(!button(XRT_INPUT_TOUCH_MENU_CLICK).value.boolean);
     }
 }

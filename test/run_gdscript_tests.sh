@@ -32,6 +32,7 @@ tests=(
 	"test/test_tab_dragging.gd"
 	"test/test_monitor_packing_admission.gd"
 	"test/test_stream_packing_budget.gd"
+	"test/test_display_choice.gd"
 	"test/test_video_encoding_options.gd"
 	"test/test_grip_scroll_routing.gd"
 	"test/test_controller_drag_scroll.gd"

@@ -1,5 +1,6 @@
 class_name StreamManager
 extends RefCounted
+const DisplayChoice = preload("res://src/display_choice.gd")
 
 var main: Node3D
 var bitrate: int = 20000
@@ -326,11 +327,53 @@ func _adopt_launch_plan(host_id: int, screens: Dictionary, is_current: Callable 
 	else:
 		main._log("[STREAM] No screen plan from the host; requesting the last known size")
 
+## The PC's monitors as Meteor last reported them (display_choice.gd), or [].
+func meteor_displays() -> Array:
+	return _meteor_displays
+
+## Asks Meteor for the current monitor list (for the Screens tab). Calls
+## `changed` only when the list differs from the last one.
+func refresh_meteor_displays(changed: Callable = Callable()) -> void:
+	if _refreshing_displays or _b() == null:
+		return
+	var hosts := _b().get_hosts()
+	if _current_host_id < 0 and hosts.is_empty():
+		return
+	_refreshing_displays = true
+	var host_id := _current_host_id
+	if host_id < 0:
+		host_id = int(hosts[0].get("id", -1))
+	var cm = _b().get_computer_manager()
+	for host in hosts:
+		if host.get("id") != host_id:
+			continue
+		var address: String = cm.get_host_address(host) if cm else host.get("localaddress", "")
+		var info := await MeteorClient.probe(main, address, int(host.get("https_port", 47984)))
+		var displays := DisplayChoice.parse(info)
+		if not info.is_empty() and displays != _meteor_displays:
+			_meteor_displays = displays
+			if changed.is_valid(): changed.call()
+		break
+	_refreshing_displays = false
+
+## The monitor to name on launch: the chosen one by identity, wherever it is
+## now; the host's default while it is away. Saves the choice when its
+## connector moved.
+func chosen_capture_output() -> String:
+	var choice := DisplayChoice.resolve(_meteor_displays, main.settings.chosen_display_id, main.settings.chosen_output_name)
+	if choice.id != main.settings.chosen_display_id or choice.name != main.settings.chosen_output_name:
+		main._log("[SCREENS] Display choice %s/%s -> %s/%s (capturing %s)" % [main.settings.chosen_display_id, main.settings.chosen_output_name, choice.id, choice.name, choice.connector])
+		main.settings.chosen_display_id = choice.id
+		main.settings.chosen_output_name = choice.name
+		main.state_manager.save_app_state()
+	return choice.connector
+
 func _compute_capture_outputs() -> String:
 	# A single display chosen in the Screens tab always wins: exactly one
 	# output is named, so the host session is single-monitor and the portal
-	# backend can authorize it without a PC-side chooser.
-	var chosen := String(main.settings.chosen_output_name).strip_edges()
+	# backend can authorize it without a PC-side chooser. It is resolved by
+	# identity, because connector names change between boots.
+	var chosen := chosen_capture_output().strip_edges()
 	if not chosen.is_empty() and main.layout != null and main.layout.source == &"host_manifest":
 		return chosen
 	if not main.layout or main.layout.source != &"host_manifest":
@@ -352,6 +395,9 @@ func _compute_capture_outputs() -> String:
 # Nightfall Meteor's port map when the current launch goes through it (see
 # MeteorClient), else {}.
 var _meteor: Dictionary = {}
+# The PC's monitors by identity from Meteor's last answer (display_choice.gd).
+var _meteor_displays: Array = []
+var _refreshing_displays := false
 # Where this stream's sound plays, as Meteor said at launch ("" = both).
 var _audio_output := ""
 var _audio_watch := 0
@@ -438,6 +484,7 @@ func _probe_meteor(host_id: int) -> Dictionary:
 		if not info.is_empty() and not _trust_meteor(info, MeteorClient.key_id(host, address), address):
 			return {}
 		if not info.is_empty():
+			_meteor_displays = DisplayChoice.parse(info)
 			# Zoned for USB Link, so the depth and microphone sockets reach it.
 			_meteor_address = MeteorClient.zone_address(address)
 			main.welcome_screen.get_xr_control().set_discovered_host(_meteor_address, info)

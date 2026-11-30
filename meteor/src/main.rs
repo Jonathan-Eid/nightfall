@@ -8,6 +8,7 @@
 
 mod audio;
 mod config;
+mod displays;
 mod host_background;
 #[cfg(target_os = "linux")]
 mod host_cursor;
@@ -571,6 +572,7 @@ async fn main() {
         mic_port: mic.as_ref().map(|m| m.port),
         depth: depth_port,
         host: host_view.discovery_info(),
+        host_conf: host_view.supervisor.as_ref().map(|s| s.instance.conf_path()),
         xr_port: xr_discovery,
         pairing: host_view.pairing.clone(),
         #[cfg(windows)]

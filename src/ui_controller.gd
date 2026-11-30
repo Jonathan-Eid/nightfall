@@ -3,6 +3,7 @@ extends RefCounted
 const PCVRVideoSettings = preload("res://src/pcvr_stream_settings.gd")
 const PCVRTelemetry = preload("res://src/pcvr_stream_telemetry.gd")
 const PCDisplaySwitch = preload("res://src/pc_display_switch.gd")
+const DisplayChoice = preload("res://src/display_choice.gd")
 var _pc_display_switch := PCDisplaySwitch.new()
 var _pc_display_btn: Button
 var _pc_display_busy := false
@@ -703,7 +704,6 @@ func update_monitor_tab():
 		if card is Button:
 			card.disabled = not polaris
 	_build_display_switch_row()
-	_build_display_switch_row()
 
 func _cycle_monitors_btn():
 	var real_total = maxi(1, mini(main.settings_controller._real_monitor_count(), main.settings_controller.monitor_screen_capacity()))
@@ -742,44 +742,50 @@ func _refresh_display_switch_row() -> void:
 	switch_label.add_theme_font_size_override("font_size", 20)
 	switch_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_display_switch_row.add_child(switch_label)
-	# The PC's display names come from the host manifest once the stream has
-	# connected; until then fall back to the three physical outputs this
-	# setup offers, matching the Halley portal authorization allowlist.
-	var names: Array = []
-	if main.layout != null:
-		for monitor in main.layout.monitors.duplicate():
-			if monitor.hint.get("virtual", false) or not monitor.capturable:
-				continue
-			var name: String = monitor.label if not monitor.label.is_empty() else String(monitor.id)
-			if not names.has(name):
-				names.append(name)
-	# The placeholder layout ("Display") counts as unknown here, and the
-	# allowlisted trio always wins if it isn't already listed. Real
-	# host-manifest names take precedence when they exist.
-	var trio := ["DP-3", "eDP-1", "HDMI-A-1"]
-	var has_real := false
-	for monitor in main.layout.monitors.duplicate() if main.layout != null else []:
-		if monitor.hint.get("virtual", false) or not monitor.capturable:
-			continue
-		has_real = true
-	if not has_real or (names.size() == 1 and names.has("Display")):
-		names = trio.duplicate()
-	# The last display picked stays the preference even while it is
-	# disconnected or renamed; the host falls back to a live display for
-	# that session instead of this client forgetting the choice.
-	for name in names:
-		var btn := make_action_btn(name)
-		btn.name = "SwitchDisplay_%s" % name
-		btn.tooltip_text = "Stream exactly this display (no PC approval needed)."
-		btn.pressed.connect(_on_switch_display.bind(StringName(name)))
+	# Meteor lists the PC's monitors by identity (display_choice.gd): connector
+	# names change between boots, so buttons carry the monitor's name and the
+	# choice survives a rename. Without Meteor's list, fall back to the names
+	# in the host manifest; nothing is hardcoded.
+	var entries: Array = DisplayChoice.buttons(main.stream_manager.meteor_displays())
+	var selected: String = main.settings.chosen_display_id
+	if entries.is_empty():
+		if main.layout != null:
+			for monitor in main.layout.monitors.duplicate():
+				if monitor.hint.get("virtual", false) or not monitor.capturable:
+					continue
+				var name: String = monitor.label if not monitor.label.is_empty() else String(monitor.id)
+				# The placeholder layout's "Display" is not a real output.
+				if name != "Display" and not entries.any(func(e): return e.connector == name):
+					entries.append({"id": "", "connector": name, "text": name})
+		selected = main.settings.chosen_output_name
+	elif selected.is_empty() or not entries.any(func(e): return e.id == selected):
+		# Show which monitor will stream: the default while the choice is away.
+		var streaming := DisplayChoice.resolve(main.stream_manager.meteor_displays(), main.settings.chosen_display_id, main.settings.chosen_output_name)
+		for entry in entries:
+			if entry.connector == streaming.connector: selected = entry.id
+	if entries.is_empty():
+		var hint := Label.new()
+		hint.text = "Connect to list the PC's displays"
+		hint.add_theme_font_size_override("font_size", 18)
+		hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_display_switch_row.add_child(hint)
+	for entry in entries:
+		var btn := make_action_btn(entry.text)
+		btn.name = "SwitchDisplay_%s" % entry.connector
+		btn.toggle_mode = true
+		btn.button_pressed = (entry.id if not entry.id.is_empty() else entry.connector) == selected
+		btn.tooltip_text = "Stream exactly this display (no PC approval needed). Remembered even if its connector is renamed."
+		btn.pressed.connect(_on_switch_display.bind(entry.id, StringName(entry.connector)))
 		_display_switch_row.add_child(btn)
+	# Refresh from Meteor while this tab is open (monitors come and go).
+	main.stream_manager.refresh_meteor_displays(_refresh_display_switch_row)
 
-func _on_switch_display(monitor_id: StringName) -> void:
-	if main.is_streaming:
-		main.settings_controller.select_single_output(monitor_id)
-	else:
+func _on_switch_display(display_id: String, connector: StringName) -> void:
+	main.settings_controller.select_display(display_id, connector)
+	if not main.is_streaming:
 		main._staged_physical_count = 1
 		main.settings_controller._monitor_selection_override = []
+	_refresh_display_switch_row()
 
 func _on_apply_preset_pressed():
 	main.settings_controller.apply_staged_monitor_config()

@@ -197,6 +197,9 @@ pub fn prepare(config: &crate::config::Config, state: &mut State, base: u16) -> 
         std::fs::write(&marker, "Managed by Nightfall Meteor.\n").map_err(|error| error.to_string())?;
     }
     instance.write_config(&instance::host_name())?;
+    // The host reads output_name once at start: point it at the default
+    // monitor's current connector.
+    crate::displays::sync_default(&instance.conf_path(), &crate::displays::list());
     if state.password.is_empty() || !instance.appdata().join("sunshine_state.json").is_file() {
         let user = "nightfall".to_string();
         let password = new_password();

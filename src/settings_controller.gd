@@ -2820,9 +2820,15 @@ func reflow_grid_screens():
 # it without a PC-side chooser. A best-effort layout override runs only when
 # the host manifest already names this output.
 func select_single_output(connector: StringName) -> void:
+	select_display("", connector)
+
+## Streams one monitor, remembered by identity (`display_id` from Meteor's
+## display list; "" when only a connector name is known).
+func select_display(display_id: String, connector: StringName) -> void:
 	var name := String(connector).strip_edges()
 	if name.is_empty():
 		return
+	main.settings.chosen_display_id = display_id
 	main.settings.chosen_output_name = name
 	main.state_manager.save_app_state()
 	for monitor in main.layout.monitors.duplicate():

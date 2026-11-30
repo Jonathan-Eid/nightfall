@@ -52,6 +52,9 @@ var h264_high_bitrate := false
 # Connector name the user picked in the Screens tab display switcher.
 # Empty = no explicit choice (host output_name default).
 var chosen_output_name := ""
+## The chosen PC monitor's identity (Meteor `displays` id); chosen_output_name
+## is the connector it had last. See display_choice.gd.
+var chosen_display_id := ""
 var extended_bitrate_limits := false:
 	set(value):
 		extended_bitrate_limits = value

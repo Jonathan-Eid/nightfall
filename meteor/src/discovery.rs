@@ -23,6 +23,9 @@ pub struct Features {
     pub depth: Option<(u16, Arc<Depth>)>,
     /// The bundled host, when Meteor runs it (host/view.rs).
     pub host: Option<serde_json::Value>,
+    /// The bundled host's sunshine.conf, whose `output_name` follows the
+    /// default display's identity (displays.rs).
+    pub host_conf: Option<std::path::PathBuf>,
     pub pairing: Option<Arc<crate::host::pairing::Pairing>>,
     /// True when the SunshineVDD virtual display driver is installed and the
     /// bundled host supports virtual displays.
@@ -60,6 +63,13 @@ pub fn info(map: &PortMap, features: &Features) -> serde_json::Value {
     }
     if let Some(host) = &features.host {
         info["host"] = host.clone();
+    }
+    // Monitors by identity: connector names change between boots and replugs,
+    // so clients store `id` and capture whatever `connector` it has now.
+    let displays = crate::displays::list();
+    if !displays.is_empty() {
+        let default = features.host_conf.as_deref().and_then(|conf| crate::displays::sync_default(conf, &displays));
+        info["displays"] = crate::displays::report(&displays, default.as_ref());
     }
     if let Some(port) = features.mic_port {
         info["mic"] = json!({

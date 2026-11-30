@@ -16,6 +16,9 @@ pub struct Status {
     pub xr_ports: Option<(u16, u16, u16)>,
     pub sunshine_up: AtomicBool,
     pub firewall: Mutex<crate::firewall::Status>,
+    /// Auto-open scopes the firewall once per run (first headset check that
+    /// finds ports blocked); later checks leave the last manual action be.
+    pub firewall_auto_opened: AtomicBool,
 }
 
 impl Status {
@@ -45,7 +48,18 @@ impl Status {
                 crate::firewall::Status::Checking => {}
             }
             if let Ok(mut f) = status.firewall.lock() {
-                *f = result;
+                *f = result.clone();
+            }
+            // Headset-first opening: when the Quest needs ports we open them
+            // scoped to its link, without waiting for the tray action.
+            if matches!(result, crate::firewall::Status::Blocked { .. })
+                && !status.firewall_auto_opened.swap(true, Ordering::SeqCst)
+            {
+                let fw = status.firewall();
+                if let Err(err) = crate::firewall::allow(&fw, &status.quest_ports()) {
+                    log::warn!("Auto-opening the firewall for the headset failed: {err}");
+                }
+                status.check_firewall();
             }
         });
     }

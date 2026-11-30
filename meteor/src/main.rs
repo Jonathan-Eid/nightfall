@@ -593,6 +593,7 @@ async fn main() {
         xr_ports: xr_discovery.map(|port| if cfg!(target_os = "macos") { (port, port, port) } else { (port, config.xr.video_port, config.xr.tracking_port) }),
         sunshine_up: AtomicBool::new(false),
         firewall: std::sync::Mutex::new(firewall::Status::Checking),
+        firewall_auto_opened: AtomicBool::new(false),
     });
     tokio::spawn(status::watch_sunshine(status.clone()));
     status.check_firewall();

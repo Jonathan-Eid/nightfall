@@ -123,7 +123,7 @@ static void bridge_loop() {
     VkPhysicalDeviceDrmPropertiesEXT identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
     VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};properties.pNext=&identity;
     vkGetPhysicalDeviceProperties2(request.gpu,&properties);
-    if(properties.properties.vendorID!=0x1002 || !identity.hasRender) { std::fprintf(stderr,"VA bridge requires an AMD DRM render device\n");std::exit(1); }
+    if((properties.properties.vendorID!=0x1002 && properties.properties.vendorID!=0x8086) || !identity.hasRender) { std::fprintf(stderr,"VA bridge requires an AMD or Intel DRM render device\n");std::exit(1); }
     std::string device="/dev/dri/renderD"+std::to_string(identity.renderMinor);
     const char *selected=std::getenv("NIGHTFALL_XR_RENDER_DEVICE");
     if(selected && device!=selected) {std::fprintf(stderr,"Compositor GPU differs from selected AMD render device\n");std::exit(1);}
@@ -175,7 +175,7 @@ int main(int argc,char **argv) {
             VkPhysicalDeviceDrmPropertiesEXT identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
             VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};properties.pNext=&identity;
             vkGetPhysicalDeviceProperties2(candidate,&properties);
-            if(properties.properties.vendorID==0x1002 && identity.hasRender &&
+            if((properties.properties.vendorID==0x1002 || properties.properties.vendorID==0x8086) && identity.hasRender &&
                 identity.renderMajor==major(drm_stat.st_rdev) && identity.renderMinor==minor(drm_stat.st_rdev)) {
                 gpu=candidate;gpu_name=properties.properties.deviceName;break;
             }
@@ -222,28 +222,55 @@ int main(int argc,char **argv) {
         external_query.handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;external_query.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         VkExternalBufferProperties external_properties{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
         vkGetPhysicalDeviceExternalBufferProperties(gpu,&external_query,&external_properties);
-        require(external_properties.externalMemoryProperties.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
-                "Storage-buffer DMA-BUF export is unavailable");
+        VkPhysicalDeviceProperties gpu_properties{};
+        vkGetPhysicalDeviceProperties(gpu,&gpu_properties);
+        // Intel iHD accepts the imported linear buffer but can read garbled pixels
+        // from it during VPP. Upload through a driver-owned RGBA image on Intel.
+        const bool staged_upload=gpu_properties.vendorID==0x8086;
+        if(!staged_upload) require(external_properties.externalMemoryProperties.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
+                                   "Storage-buffer DMA-BUF export is unavailable");
         VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
         external.handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-        VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};buffer_info.pNext=&external;
+        VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};buffer_info.pNext=staged_upload?nullptr:&external;
         buffer_info.size=VkDeviceSize(width)*height*4;buffer_info.usage=external_query.usage;
         buffer_info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
         VkBuffer buffer;VK_CHECK(vkCreateBuffer(device,&buffer_info,nullptr,&buffer));
         VkMemoryRequirements memory_requirements{};vkGetBufferMemoryRequirements(device,buffer,&memory_requirements);
         VkPhysicalDeviceMemoryProperties memory_properties;vkGetPhysicalDeviceMemoryProperties(gpu,&memory_properties);
         uint32_t memory_type=memory_properties.memoryTypeCount;
+        const VkMemoryPropertyFlags needed=staged_upload
+            ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+            : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         for(uint32_t i=0;i<memory_properties.memoryTypeCount;++i)
             if((memory_requirements.memoryTypeBits&(1u<<i)) &&
-               (memory_properties.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {memory_type=i;break;}
-        require(memory_type<memory_properties.memoryTypeCount,"No device-local export memory type");
+               (memory_properties.memoryTypes[i].propertyFlags&needed)==needed) {
+                if(memory_type==memory_properties.memoryTypeCount) memory_type=i;
+                if(!staged_upload || (memory_properties.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {memory_type=i;break;}
+            }
+        require(memory_type<memory_properties.memoryTypeCount,"No suitable RGBA buffer memory type");
         VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};dedicated.buffer=buffer;
         VkExportMemoryAllocateInfo export_info{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
         export_info.pNext=&dedicated;export_info.handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};allocation.pNext=&export_info;
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};allocation.pNext=staged_upload?nullptr:&export_info;
         allocation.allocationSize=memory_requirements.size;allocation.memoryTypeIndex=memory_type;
         VkDeviceMemory memory;VK_CHECK(vkAllocateMemory(device,&allocation,nullptr,&memory));
         VK_CHECK(vkBindBufferMemory(device,buffer,memory,0));
+        VASurfaceID rgba_surface=VA_INVALID_SURFACE;
+        VAImage upload_image{};
+        void *staged_pixels=nullptr;
+        if(staged_upload) {
+            VASurfaceAttrib pixel_format{};
+            pixel_format.type=VASurfaceAttribPixelFormat;pixel_format.flags=VA_SURFACE_ATTRIB_SETTABLE;
+            pixel_format.value.type=VAGenericValueTypeInteger;pixel_format.value.value.i=VA_FOURCC_RGBA;
+            VA_CHECK(vaCreateSurfaces(display,VA_RT_FORMAT_RGB32,width,height,&rgba_surface,1,&pixel_format,1));
+            std::vector<VAImageFormat> formats(vaMaxNumImageFormats(display));int count=0;
+            VA_CHECK(vaQueryImageFormats(display,formats.data(),&count));
+            auto rgba=std::find_if(formats.begin(),formats.begin()+count,[](const VAImageFormat &format){return format.fourcc==VA_FOURCC_RGBA;});
+            require(rgba!=formats.begin()+count,"Intel VAAPI does not support RGBA staging images");
+            VA_CHECK(vaCreateImage(display,&*rgba,width,height,&upload_image));
+            VK_CHECK(vkMapMemory(device,memory,0,VK_WHOLE_SIZE,0,&staged_pixels));
+            std::fprintf(stderr,"Using VA-owned RGBA upload surface (Intel)\n");
+        } else {
         auto get_fd=reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device,"vkGetMemoryFdKHR"));
         require(get_fd,"Missing DMA-BUF export function");
         VkMemoryGetFdInfoKHR fd_info{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};fd_info.memory=memory;
@@ -260,11 +287,11 @@ int main(int argc,char **argv) {
         attributes[0].value.type=VAGenericValueTypeInteger;attributes[0].value.value.i=VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
         attributes[1].type=VASurfaceAttribExternalBufferDescriptor;attributes[1].flags=VA_SURFACE_ATTRIB_SETTABLE;
         attributes[1].value.type=VAGenericValueTypePointer;attributes[1].value.value.p=&shared;
-        VASurfaceID rgba_surface=VA_INVALID_SURFACE;
         VA_CHECK(vaCreateSurfaces(display,VA_RT_FORMAT_RGB32,width,height,&rgba_surface,1,attributes,2));
         close(shared_fd);
         std::fprintf(stderr,"Imported Vulkan-owned linear DMA-BUF into VA: pitch=%llu size=%llu\n",
             static_cast<unsigned long long>(uint64_t(width)*4),static_cast<unsigned long long>(memory_requirements.size));
+        }
 #ifdef METEOR_MONADO_BRIDGE
         const uint32_t eye_size=width/2,eye_height=height;
         require(meteor_eye_size_valid(eye_size)&&meteor_eye_size_valid(eye_height),"Invalid XR eye dimensions");
@@ -456,7 +483,7 @@ int main(int argc,char **argv) {
 #else
                 VK_ACCESS_SHADER_WRITE_BIT;
 #endif
-            vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT),0,0,nullptr,1,&acquire,0,nullptr);
+            if(!staged_upload) vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT),0,0,nullptr,1,&acquire,0,nullptr);
 #ifdef METEOR_MONADO_BRIDGE
             VkImageMemoryBarrier target{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};target.image=packed;
             target.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;target.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -490,7 +517,12 @@ int main(int argc,char **argv) {
             VkBufferMemoryBarrier release=acquire;
             release.srcQueueFamilyIndex=family;release.dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT;
             release.srcAccessMask=acquire.dstAccessMask;release.dstAccessMask=0;
-            vkCmdPipelineBarrier(command,(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT),VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,1,&release,0,nullptr);
+            if(!staged_upload) vkCmdPipelineBarrier(command,(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT),VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,1,&release,0,nullptr);
+            else {
+                release.srcQueueFamilyIndex=release.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+                release.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+                vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&release,0,nullptr);
+            }
             VK_CHECK(vkEndCommandBuffer(command));
             VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&command;
             VK_CHECK(vkQueueSubmit(queue,1,&submit,fence));VK_CHECK(vkWaitForFences(device,1,&fence,VK_TRUE,10'000'000'000ULL));
@@ -509,6 +541,18 @@ int main(int argc,char **argv) {
             api.check(api.av_hwframe_get_buffer_fn(frame_pool,frame,0),"Getting encoder surface");
             const VASurfaceID destination=VASurfaceID(reinterpret_cast<uintptr_t>(frame->data[3]));
             auto convert_start=Clock::now();
+            if(staged_upload) {
+                void *pixels=nullptr;
+                VA_CHECK(vaMapBuffer(display,upload_image.buf,&pixels));
+                const size_t row_bytes=size_t(width)*4;
+                auto *destination_bytes=static_cast<unsigned char*>(pixels)+upload_image.offsets[0];
+                auto *source_bytes=static_cast<const unsigned char*>(staged_pixels);
+                for(int y=0;y<height;++y)
+                    std::memcpy(destination_bytes+y*size_t(upload_image.pitches[0]),source_bytes+y*row_bytes,row_bytes);
+                VA_CHECK(vaUnmapBuffer(display,upload_image.buf));
+                VA_CHECK(vaPutImage(display,rgba_surface,upload_image.image_id,0,0,width,height,0,0,width,height));
+                VA_CHECK(vaSyncSurface(display,rgba_surface));
+            }
             VARectangle rectangle{0,0,uint16_t(width),uint16_t(height)};
             VAProcPipelineParameterBuffer conversion{};conversion.surface=rgba_surface;
             conversion.surface_region=&rectangle;conversion.output_region=&rectangle;
@@ -553,8 +597,8 @@ int main(int argc,char **argv) {
             <<",\n  \"encoded_bytes\": "<<bytes<<",\n  \"observed_fps\": "<<frames*1000.0/elapsed<<",\n  \"pacing_hz\": "<<pace_hz
             <<",\n  \"compute_ms_p50\": "<<percentile(compute_ms,.5)<<",\n  \"vpp_ms_p50\": "<<percentile(convert_ms,.5)
             <<",\n  \"encode_ms_p50\": "<<percentile(encode_ms,.5)<<",\n  \"total_ms_p50\": "<<percentile(total_ms,.5)
-            <<",\n  \"total_ms_p95\": "<<percentile(total_ms,.95)<<",\n  \"cpu_pixel_transfers\": false,\n  \"serialized_probe\": true\n}\n";
-        std::fprintf(stderr,"PASS GPU-only pixel path: %d packets, %.1f fps, total p50 %.2f ms, p95 %.2f ms\n",packet_count,frames*1000.0/elapsed,percentile(total_ms,.5),percentile(total_ms,.95));
+            <<",\n  \"total_ms_p95\": "<<percentile(total_ms,.95)<<",\n  \"cpu_pixel_transfers\": "<<(staged_upload?"true":"false")<<",\n  \"serialized_probe\": true\n}\n";
+        std::fprintf(stderr,"PASS %s pixel path: %d packets, %.1f fps, total p50 %.2f ms, p95 %.2f ms\n",staged_upload?"staged":"GPU-only",packet_count,frames*1000.0/elapsed,percentile(total_ms,.5),percentile(total_ms,.95));
 #else
         std::fprintf(stderr,"METEOR_ENCODER_DRAIN frames=%d backend=vaapi\n",submitted);
 #endif
@@ -569,6 +613,10 @@ int main(int argc,char **argv) {
         vkDestroyPipeline(device,pipeline,nullptr);vkDestroyShaderModule(device,shader,nullptr);vkDestroyDescriptorPool(device,pool,nullptr);
         vkDestroyPipelineLayout(device,pipeline_layout,nullptr);vkDestroyDescriptorSetLayout(device,set_layout,nullptr);
 #endif
+        if(staged_upload) {
+            vkUnmapMemory(device,memory);
+            VA_CHECK(vaDestroyImage(display,upload_image.image_id));
+        }
         VA_CHECK(vaDestroySurfaces(display,&rgba_surface,1));
         vkDestroyBuffer(device,buffer,nullptr);vkFreeMemory(device,memory,nullptr);
 #ifndef METEOR_MONADO_BRIDGE

@@ -109,8 +109,10 @@ def run(args):
     bottom=sample(args.width//4,args.height*3//4)
     assert left[0]>left[2]+100 and right[2]>right[0]+100, (left,right)
     assert bottom[1]>top[1]+20, (top,bottom)
+    staged = json.loads(report.read_text())['cpu_pixel_transfers']
     info.update({'left_sample':left,'right_sample':right,'top_sample':top,'bottom_sample':bottom,
-                 'pixel_path':'Vulkan -> shared DMA-BUF -> VA VPP -> NV12 -> VA encoder'})
+                 'pixel_path': ('Vulkan -> mapped RGBA -> VA upload' if staged else
+                                'Vulkan -> shared DMA-BUF') + ' -> VA VPP -> NV12 -> VA encoder'})
     (output/'validation.json').write_text(json.dumps(info,indent=2)+'\n')
     print(report.read_text())
     print('PASS decoded frame count, left/right colors and vertical orientation:',output)

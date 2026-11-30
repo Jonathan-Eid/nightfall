@@ -1,11 +1,15 @@
 //! Checks that the firewall lets the Quest reach Meteor. A blocked port is
 //! silent: the Quest doesn't find Meteor and quietly uses on-device depth,
-//! so the tray says so and offers to open the ports.
+//! so the tray says so.
 //!
 //! firewalld is queried without privileges (the zone of the interface the
 //! default route uses). ufw's rules need root to read, so an active ufw is
-//! reported as unknown. Opening the ports runs one `pkexec` command, only
-//! when the user chooses "Allow" in the tray.
+//! reported as unknown. When the Quest needs ports, Meteor opens them for
+//! the headset specifically: source-scoped rich rules for its link-local
+//! subnet (same style as the rules already in use for desktop streaming),
+//! applied directly — this desktop's polkit policy lets the user manage
+//! firewalld without prompts. On hosts without that policy the same commands
+//! fall back to `pkexec`, which still asks.
 //!
 //! On Windows, Firewall-Meteor.ps1 beside the executable does both: Setup
 //! runs it elevated to add the rules, and `-Check` reads them without rights.
@@ -92,13 +96,15 @@ fn check_unix(ports: &[(u16, Proto)]) -> Status {
                     .unwrap_or_default()
             })
             .collect();
+        let rich_rules = run("firewall-cmd", &[&format!("--zone={zone}"), "--list-rich-rules"]).unwrap_or_default();
         let blocked: Vec<(u16, Proto)> = ports
             .iter()
             .copied()
             .filter(|&p| {
-                // --query-port understands the zone's port ranges.
+                // --query-port understands the zone's port ranges, but not
+                // source-scoped rich rules; read those directly.
                 let open = run("firewall-cmd", &[&format!("--zone={zone}"), &format!("--query-port={}", spec(p))]).as_deref() == Some("yes");
-                !open && !service_ports.iter().any(|s| covers(s, p))
+                !open && !service_ports.iter().any(|s| covers(s, p)) && !covered_by_rich_rule(&rich_rules, p)
             })
             .collect();
         return if blocked.is_empty() { Status::Open } else { Status::Blocked { zone, ports: blocked } };
@@ -119,6 +125,37 @@ fn zone() -> String {
         .unwrap_or_else(|| "public".into())
 }
 
+/// The link the Quest rides on: its zone gets the scoped rules, e.g.
+/// `nightfall-usb` for a USB tether. The checked zone is the fallback.
+fn target_zones(checked_zone: &str) -> Vec<String> {
+    let mut zones = vec![checked_zone.to_string()];
+    if checked_zone != "nightfall-usb"
+        && run("firewall-cmd", &["--list-zones"])
+            .map(|z| z.split_whitespace().any(|z| z == "nightfall-usb"))
+            .unwrap_or(false)
+    {
+        zones.push("nightfall-usb".into());
+    }
+    zones
+}
+
+/// A firewalld rich rule accepting one port from the headset's link-local
+/// subnet only (same prefix the streaming rules already use).
+fn rich_rule((port, proto): (u16, Proto)) -> String {
+    format!(
+        "rule family=\"ipv6\" source address=\"fe80::/64\" port port=\"{port}\" protocol=\"{}\" accept",
+        if proto == Proto::Tcp { "tcp" } else { "udp" }
+    )
+}
+
+/// Whether a `--list-rich-rules` dump already accepts this port.
+fn covered_by_rich_rule(rules: &str, (port, proto): (u16, Proto)) -> bool {
+    let proto = if proto == Proto::Tcp { "tcp" } else { "udp" };
+    rules
+        .lines()
+        .any(|l| l.contains(&format!("port=\"{port}\"")) && l.contains(&format!("protocol=\"{proto}\"")) && l.trim_end().ends_with(" accept"))
+}
+
 /// Whether a service's `1025-65535/udp` or `48010/tcp` covers a port.
 fn covers(service_port: &str, (port, proto): (u16, Proto)) -> bool {
     let Some((range, p)) = service_port.split_once('/') else { return false };
@@ -129,27 +166,45 @@ fn covers(service_port: &str, (port, proto): (u16, Proto)) -> bool {
     matches!((lo.parse::<u16>(), hi.parse::<u16>()), (Ok(lo), Ok(hi)) if (lo..=hi).contains(&port))
 }
 
-/// Opens the ports, asking for the password through pkexec. Blocks until
-/// the user answers.
+/// Opens the ports for the headset: source-scoped rich rules on the headset
+/// link (same style as the desktop streaming rules). Runs directly when
+/// polkit permits; falls back to pkexec otherwise. Blocks until done.
 pub fn allow(status: &Status, ports: &[(u16, Proto)]) -> Result<(), String> {
     #[cfg(windows)]
     if let Status::Windows { .. } = status {
         return windows::allow();
     }
-    let script = match status {
+    match status {
         Status::Blocked { zone, ports } => {
-            let adds: Vec<String> = ports.iter().map(|&p| format!("--add-port={}", spec(p))).collect();
-            format!("firewall-cmd --permanent --zone={zone} {} && firewall-cmd --reload", adds.join(" "))
+            let rich: Vec<String> = ports.iter().map(|&p| rich_rule(p)).collect();
+            // Prefer the direct calls (polkit authorizes the user's own
+            // session); fall back to pkexec where that policy is absent.
+            let zones = target_zones(zone);
+            let adds: Vec<String> = zones
+                .iter()
+                .flat_map(|z| rich.iter().map(move |r| format!("firewall-cmd --permanent --zone={z} --add-rich-rule='{r}'")))
+                .collect();
+            let script = format!("{} && firewall-cmd --reload", adds.join(" && "));
+            log::info!("Opening the firewall (headset-scoped): {script}");
+            let direct = Command::new("sh")
+                .args(["-c", &script])
+                .status();
+            if direct.map(|st| st.success()).unwrap_or(false) {
+                return Ok(());
+            }
+            log::warn!("Direct firewall change failed; asking through pkexec");
+            let status = Command::new("pkexec").args(["sh", "-c", &script]).status().map_err(|e| format!("pkexec: {e}"))?;
+            if status.success() { Ok(()) } else { Err(format!("the firewall change didn't happen ({status})")) }
         }
         Status::Ufw => {
             let rules: Vec<String> = ports.iter().map(|&p| format!("ufw allow {}", spec(p))).collect();
-            rules.join(" && ")
+            let script = rules.join(" && ");
+            log::info!("Opening the firewall: {script}");
+            let status = Command::new("pkexec").args(["sh", "-c", &script]).status().map_err(|e| format!("pkexec: {e}"))?;
+            if status.success() { Ok(()) } else { Err(format!("the firewall change didn't happen ({status})")) }
         }
-        _ => return Ok(()),
-    };
-    log::info!("Opening the firewall: {script}");
-    let status = Command::new("pkexec").args(["sh", "-c", &script]).status().map_err(|e| format!("pkexec: {e}"))?;
-    if status.success() { Ok(()) } else { Err(format!("the firewall change didn't happen ({status})")) }
+        _ => Ok(()),
+    }
 }
 
 /// Firewall-Meteor.ps1 -Check prints "open" or "blocked: <reason>".
@@ -246,6 +301,19 @@ mod tests {
             parse_windows_check("blocked: no rule allows Nightfall Meteor on Public networks"),
             Status::Windows { reason: "no rule allows Nightfall Meteor on Public networks".into() }
         );
+    }
+
+    #[test]
+    fn rich_rules_are_headset_scoped_and_recognized() {
+        let rule = rich_rule((47910, Proto::Tcp));
+        assert!(rule.contains("source address=\"fe80::/64\""));
+        assert!(rule.contains("port=\"47910\"") && rule.contains("protocol=\"tcp\""));
+        let rules = format!("{}\n{}", rule,
+            "rule family=\"ipv6\" source address=\"fe80::/64\" port port=\"48002\" protocol=\"udp\" accept");
+        assert!(covered_by_rich_rule(&rules, (47910, Proto::Tcp)));
+        assert!(covered_by_rich_rule(&rules, (48002, Proto::Udp)));
+        assert!(!covered_by_rich_rule(&rules, (47911, Proto::Tcp)));
+        assert!(!covered_by_rich_rule(&rules, (47910, Proto::Udp)));
     }
 
     #[test]

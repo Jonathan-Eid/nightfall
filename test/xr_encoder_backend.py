@@ -17,9 +17,10 @@ def render_devices(sysfs=Path('/sys/class/drm')):
     return devices
 
 
-def driver_manifest(backend, directories=None):
+def driver_manifest(backend, device=None, directories=None):
     directories=directories or [Path('/usr/share/vulkan/icd.d'),Path('/etc/vulkan/icd.d'),Path('/usr/local/share/vulkan/icd.d')]
-    prefix='radeon' if backend=='vaapi' else 'nvidia'
+    default_prefix='radeon' if backend=='vaapi' else 'nvidia'
+    prefix={'0x1002':'radeon','0x8086':'intel','0x10de':'nvidia'}.get((device or {}).get('vendor'), default_prefix)
     for directory in directories:
         for suffix in ('_icd.x86_64.json','_icd.json'):
             candidate=directory/(prefix+suffix)
@@ -107,6 +108,8 @@ def select(root, output, environment=None, devices=None):
     values={}
     codecs=['h264','h265']
     max_frame=None
+    manifest={}
+    refresh_rates=[20,60,72]
     if backend=='vaapi':
         if installed:
             manifest=json.loads((package/'manifest.json').read_text())
@@ -116,16 +119,21 @@ def select(root, output, environment=None, devices=None):
             require_current_build()
         from run_meteor_vaapi_probe import require_healthy_boot
         require_healthy_boot(root/'.build-cache/meteor-xr/amd-vaapi/failed-boot.json')
-        candidates=[device for device in devices if device['vendor']=='0x1002' and (not node or device['node']==node)]
-        if len(candidates)!=1: raise RuntimeError('Select one AMD GPU using xr.render_device = "/dev/dri/renderD…"; available: '+str([d['node'] for d in candidates]))
+        candidates=[device for device in devices if device['vendor'] in ('0x1002','0x8086') and (not node or device['node']==node)]
+        if len(candidates)!=1: raise RuntimeError('Select one GPU for the VA-API encoder using xr.render_device = "/dev/dri/renderD…"; available: '+str([d['node'] for d in candidates]))
         device=candidates[0];node=device['node']
         bridge=package/'libmeteor-vaapi-probe.so'
         codecs=amd_codecs(bridge,node) if bridge.is_file() else []
         if not codecs: raise RuntimeError(f'{node} does not provide hardware H.264/HEVC encoding and VA video processing')
         max_frame=vaapi_max_frame(node,codecs)
+        # Explicit runtime opt-in: Arc's staged bridge is fast enough at this
+        # tested packed-stereo size, not at the headset's native resolution.
+        if installed and manifest.get('intel_arc_90hz') is True and device['vendor']=='0x8086' and 'h264' in codecs and max_frame:
+            max_frame=tuple(min(supported, tested) for supported,tested in zip(max_frame,(1280,704)))
+            refresh_rates.append(90)
         if env.get('NIGHTFALL_XR_CAPABILITIES_ONLY')!='1':
-            if env.get('NIGHTFALL_XR_CODEC','h264') not in codecs: raise RuntimeError('Selected AMD GPU does not support the requested XR codec')
-            if env.get('NIGHTFALL_XR_FOVEATED_ENCODING','0')!='0': raise RuntimeError('AMD XR requires Foveated Encoding Off')
+            if env.get('NIGHTFALL_XR_CODEC','h264') not in codecs: raise RuntimeError('Selected GPU does not support the requested XR codec')
+            if env.get('NIGHTFALL_XR_FOVEATED_ENCODING','0')!='0': raise RuntimeError('VA-API XR requires Foveated Encoding Off')
         pci=device['pci']
         if len(pci)!=12 or pci[4]!=':' or pci[7]!=':' or pci[10]!='.' or any(c not in '0123456789abcdefABCDEF:.' for c in pci):
             raise RuntimeError('Cannot identify the selected AMD PCI device')
@@ -133,9 +141,10 @@ def select(root, output, environment=None, devices=None):
         values['NIGHTFALL_XR_RENDER_DEVICE']=node
     else:
         bridge=output/'libmeteor-nvenc-probe.so'
-    icd=driver_manifest(backend)
+    icd=driver_manifest(backend, locals().get('device'))
     report={'backend':backend,'requested':requested,'render_device':node,'vulkan_driver':str(icd),
-            'codec':env.get('NIGHTFALL_XR_CODEC','h264'),'live_bitrate':backend=='nvenc','foveated_encoding':backend=='nvenc','codecs':codecs}
+            'codec':env.get('NIGHTFALL_XR_CODEC','h264'),'live_bitrate':backend=='nvenc','foveated_encoding':backend=='nvenc',
+            'codecs':codecs,'refresh_rates':refresh_rates}
     if max_frame: report['max_frame']=list(max_frame)
     (output/'encoder-selection.json').write_text(json.dumps(report,indent=2)+'\n')
     print('XR_ENCODER '+json.dumps(report),flush=True)

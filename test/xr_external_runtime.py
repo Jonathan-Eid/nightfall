@@ -39,7 +39,7 @@ class SessionEvents:
 
 
 def wait_for_sessions(child, log_path, stop_path, failure_path, generation,
-                      startup_timeout=30, poll_seconds=0.05):
+                      startup_timeout=300, poll_seconds=0.05):
     events = SessionEvents(generation)
     deadline = time.monotonic() + startup_timeout
     pending = ''

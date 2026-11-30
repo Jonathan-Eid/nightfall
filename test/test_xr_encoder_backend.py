@@ -34,6 +34,19 @@ class EncoderSelectionTests(unittest.TestCase):
             self.assertEqual(result[3]['DRI_PRIME'],'pci-0000_04_00_0!')
             self.assertFalse(json.loads((out/'encoder-selection.json').read_text())['live_bitrate'])
 
+    def test_intel_90hz_profile_reports_its_tested_frame_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);out=self.fixture(root)
+            manifest=root/'xr-runtime/manifest.json'
+            manifest.write_text(json.dumps({'backends':['vaapi'], 'intel_arc_90hz':True}))
+            device=dict(self.devices[0],vendor='0x8086')
+            env={'NIGHTFALL_XR_ENCODER_BACKEND':'vaapi','NIGHTFALL_XR_CAPABILITIES_ONLY':'1'}
+            with patch.object(backend,'driver_manifest',return_value=Path('/intel.json')),patch.object(backend,'amd_codecs',return_value=['h264']),patch.object(backend,'vaapi_max_frame',return_value=(4096,4096)):
+                backend.select(root,out,env,[device])
+            report=json.loads((out/'encoder-selection.json').read_text())
+            self.assertEqual(report['refresh_rates'],[20,60,72,90])
+            self.assertEqual(report['max_frame'],[1280,704])
+
     def test_unavailable_amd_encoder_does_not_silently_use_cpu_or_other_gpu(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);out=self.fixture(root)
@@ -46,9 +59,9 @@ class EncoderSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);out=self.fixture(root)
             devices=self.devices+[dict(self.devices[0],node='/dev/dri/renderD130')]
-            with self.assertRaisesRegex(RuntimeError,'Select one AMD GPU'):
+            with self.assertRaisesRegex(RuntimeError,'Select one GPU for the VA-API encoder'):
                 backend.select(root,out,{'NIGHTFALL_XR_ENCODER_BACKEND':'vaapi'},devices)
-            with self.assertRaisesRegex(RuntimeError,'Select one AMD GPU'):
+            with self.assertRaisesRegex(RuntimeError,'Select one GPU for the VA-API encoder'):
                 backend.select(root,out,{'NIGHTFALL_XR_ENCODER_BACKEND':'vaapi','NIGHTFALL_XR_RENDER_DEVICE':'/dev/dri/renderD129'},devices)
 
     def test_unsupported_profile_and_legacy_package_report_clear_errors(self):
@@ -75,9 +88,11 @@ class EncoderSelectionTests(unittest.TestCase):
     def test_ubuntu_and_fedora_driver_manifest_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);p=root/'nvidia_icd.json';p.write_text('{}')
-            self.assertEqual(backend.driver_manifest('nvenc',[root]),p)
+            self.assertEqual(backend.driver_manifest('nvenc',directories=[root]),p)
             p=root/'radeon_icd.x86_64.json';p.write_text('{}')
-            self.assertEqual(backend.driver_manifest('vaapi',[root]),p)
+            self.assertEqual(backend.driver_manifest('vaapi',directories=[root]),p)
+            p=root/'intel_icd.json';p.write_text('{}')
+            self.assertEqual(backend.driver_manifest('vaapi',{'vendor':'0x8086'},[root]),p)
 
 
 if __name__=='__main__':unittest.main()

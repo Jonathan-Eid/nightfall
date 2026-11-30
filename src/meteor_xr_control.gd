@@ -560,7 +560,7 @@ func _offer_authenticated(config: ConfigFile, token: int) -> void:
 	_long_run = bool(config.get_value("host", "long_run", false))
 	_handover_on_ready = bool(config.get_value("host", "handover_on_ready", false))
 	_standby_only = bool(config.get_value("host", "standby_only", false)) or _handover_on_ready
-	if hz not in [20, 60, 72, 90] or not PCVRVideoSettings.valid_eye_size(eye_size) or not PCVRVideoSettings.valid_eye_size(eye_height) or (_long_run and hz not in [60, 72, 90]):
+	if hz not in [20, 60, 72, 90, 120] or not PCVRVideoSettings.valid_eye_size(eye_size) or not PCVRVideoSettings.valid_eye_size(eye_height) or (_long_run and hz not in [60, 72, 90, 120]):
 		_fail("Unsupported developer XR rate or eye size")
 		return
 	var selected_codec := preferred_codec(quest3) if video_settings.codec_choice == -1 else VideoEncodingOptions.wire_name(video_settings.effective_codec_choice())

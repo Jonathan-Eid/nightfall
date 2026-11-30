@@ -4,9 +4,9 @@ const Video = preload("res://src/pcvr_stream_settings.gd")
 const Timing = preload("res://src/pcvr_timing_policy.gd")
 class ControlState extends RefCounted:
 	signal changed
-	var encoder_capabilities := {"refresh_rates": [20.0, 60.0, 72.0, 90.0]}
+	var encoder_capabilities := {"refresh_rates": [20.0, 60.0, 72.0, 90.0, 120.0]}
 class Harness extends Refresh:
-	var rates := [72.0, 90.0]
+	var rates := [72.0, 80.0, 90.0, 120.0]
 	func _display_rates() -> Array: return rates
 class UIState extends RefCounted:
 	var _pcvr_page
@@ -27,6 +27,11 @@ func _initialize() -> void:
 	widget.setup(owner, control, path)
 	owner.add_child(widget)
 	assert(widget.picker.get_item_text(1) == "90 Hz")
+	assert(widget.picker.item_count == 3 and widget.picker.get_item_text(2) == "120 Hz")
+	assert(not widget.picker.is_item_disabled(2))
+	widget._selected(2)
+	settings.load_from(path)
+	assert(settings.stream_fps == 120)
 	assert(not widget.picker.is_item_disabled(1))
 	widget._selected(1)
 	settings.load_from(path)
@@ -43,6 +48,8 @@ func _initialize() -> void:
 	settings.load_from(path)
 	assert(settings.stream_fps == 72 and settings.bitrate_mbps == 48)
 	control.encoder_capabilities = {"refresh_rates": [20, 60, 72, 90]}
+	widget._refresh()
+	assert(widget.picker.is_item_disabled(2), "Do not offer 120 Hz when the host cannot encode it")
 	widget.rates = [72.0]
 	widget._refresh()
 	assert(widget.picker.is_item_disabled(1), "Do not offer 90 Hz on a display that cannot run it")

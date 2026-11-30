@@ -36,7 +36,7 @@ impl Header {
         if !matches!(bytes[48],1 | 2)
             || bytes[49] & !3 != 0
             || bytes[50] > 1
-            || !matches!(bytes[51],0 | 20 | 60 | 72 | 90)
+            || !matches!(bytes[51],0 | 20 | 60 | 72 | 90 | 120)
             || bytes[52..64].iter().any(|b| *b != 0)
         {
             return Err(invalid("XR codec/flags/kind/reserved"));
@@ -230,8 +230,10 @@ mod tests {
         bytes[32..40].copy_from_slice(&2u64.to_le_bytes());
         bytes[51]=72;
         assert!(reader.read(&mut Cursor::new(&bytes)).is_err());
-        bytes[51]=120;
-        assert!(Reader::default().read(&mut Cursor::new(bytes)).is_err());
+        let mut high=packet();high[51]=120;
+        assert_eq!(Reader::default().read(&mut Cursor::new(&high)).unwrap().unwrap().header.fps,120);
+        high[51]=144;
+        assert!(Reader::default().read(&mut Cursor::new(&high)).is_err());
     }
     #[test]
     fn hevc_2k_72_profile_and_frozen_codec() {

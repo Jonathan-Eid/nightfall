@@ -11,6 +11,8 @@ class Device extends RefCounted:
 func _init() -> void:
 	_test_quest3_defaults()
 	assert(Video.host_refresh_rates(JSON.parse_string('{"refresh_rates":[20,60,72,90]}')) == [20,60,72,90])
+	assert(Video.host_refresh_rates(JSON.parse_string('{"refresh_rates":[20,60,72,90,120]}')) == [20,60,72,90,120])
+	assert(Video.REFRESH_RATES == [72, 90, 120])
 	assert(Video.host_refresh_rates({}) == [20,60,72])
 	assert(Video.host_refresh_rates({"refresh_rates":[NAN, "90", 90.5, true, 144]}) == [])
 	var runtime := RuntimeRecommendation.new()
@@ -92,7 +94,7 @@ func _init() -> void:
 	var bad := ConfigFile.new()
 	bad.set_value("video", "eye_size", 99999)
 	bad.set_value("video", "bitrate_mbps", -1)
-	bad.set_value("video", "stream_fps", 120)
+	bad.set_value("video", "stream_fps", 144)
 	assert(bad.save(path) == OK)
 	loaded.load_from(path)
 	assert(loaded.eye_size == 0 and loaded.bitrate_mbps == 0)
@@ -116,7 +118,8 @@ func _test_quest3_defaults() -> void:
 	assert(Video.offer_rate(0, false, 90) == 90)
 	assert(Video.offer_rate(0, true, 90) == 90)
 	assert(Video.offer_rate(90, true) == 90)
-	assert(Video.offer_rate(0, false, 120) == 72)
+	assert(Video.offer_rate(0, false, 120) == 120)
+	assert(Video.offer_rate(0, false, 144) == 72)
 	var path := "user://pcvr-quest3-defaults-unit-test.cfg"
 	settings.load_from(path)
 	assert(settings.eye_size == 2048 and settings.bitrate_mbps == 80)

@@ -34,7 +34,9 @@ int main() {
     assert(fast_wire.header(fast,frame) && frame.fps==90 && fast_wire.accept(frame,payload));
     meteor_xr_put(fast.data()+16,1,8);meteor_xr_put(fast.data()+24,2,8);meteor_xr_put(fast.data()+32,2,8);
     fast[51]=72;assert(!fast_wire.header(fast,frame));
-    fast[51]=120;assert(!MeteorXrWire().header(fast,frame));
+    auto rate120=h;rate120[51]=120;
+    assert(MeteorXrWire().header(rate120,frame) && frame.fps==120);
+    rate120[51]=144;assert(!MeteorXrWire().header(rate120,frame));
     auto rectangular=h;
     meteor_xr_put(rectangular.data()+44,4128,2); meteor_xr_put(rectangular.data()+46,2208,2);
     MeteorXrWire rectangle;

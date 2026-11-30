@@ -165,7 +165,7 @@ impl Negotiation {
                 if self.session.is_some() {
                     return Ok(self.reply(Some("busy")));
                 }
-                if !valid_eye_size(height) || !valid_eye_size(width) || !matches!(hz, 20 | 60 | 72 | 90) || (long_run && !matches!(hz,60 | 72 | 90)) {
+                if !valid_eye_size(height) || !valid_eye_size(width) || !matches!(hz, 20 | 60 | 72 | 90 | 120) || (long_run && !matches!(hz,60 | 72 | 90 | 120)) {
                     return Ok(self.reply(Some("unsupported_profile")));
                 }
                 // Older GPUs stop at 4096 per side; a larger frame would fail inside the runtime.
@@ -498,7 +498,7 @@ async fn connection_supervised(
                 negotiation.reply(None)
             } else {negotiation.reply(Some("launch_intent_unavailable"))}
         } else if enable_relay
-            && matches!(&request,Request::Offer{width,height,hz}|Request::OfferLong{width,height,hz} if !valid_eye_size(*height) || !valid_eye_size(*width) || !matches!(hz,20|60|72|90))
+            && matches!(&request,Request::Offer{width,height,hz}|Request::OfferLong{width,height,hz} if !valid_eye_size(*height) || !valid_eye_size(*width) || !matches!(hz,20|60|72|90|120))
         {
             negotiation.reply(Some("unsupported_relay_profile"))
         } else {
@@ -983,6 +983,22 @@ mod tests {
         let accepted=state.apply(Request::Accept{session:offer.session.unwrap()}).unwrap();
         assert_eq!(accepted.state,"prepared");
         assert_eq!(state.session.as_ref().unwrap().hz,90);
+    }
+
+    #[test]
+    fn one_twenty_hz_requires_advertised_support() {
+        let mut state=Negotiation::default();
+        state.encoder=Some(crate::xr_encoder::Capabilities {
+            refresh_rates:vec![20,60,72,90], backend:"vaapi".into(), codecs:vec!["h265".into()],
+            foveated_encoding:false,audio_pcm:false,live_bitrate:false,max_frame:None,error:None,
+        });
+        assert_eq!(state.apply(Request::OfferLong{width:2048,height:2176,hz:120}).unwrap().reason.as_deref(),Some("unsupported_refresh_rate"));
+        state.encoder.as_mut().unwrap().refresh_rates.push(120);
+        let offer=state.apply(Request::OfferLong{width:2048,height:2176,hz:120}).unwrap();
+        assert_eq!(offer.state,"awaiting_acceptance");
+        state.apply(Request::Accept{session:offer.session.unwrap()}).unwrap();
+        assert_eq!(state.session.as_ref().unwrap().hz,120);
+        assert!(state.apply(Request::OfferLong{width:2048,height:2176,hz:144}).unwrap().reason.is_some());
     }
 
     #[test]

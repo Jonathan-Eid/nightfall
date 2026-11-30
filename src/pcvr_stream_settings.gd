@@ -11,7 +11,7 @@ const QUEST3_BITRATE_MBPS := 80 # Conservative H.264 baseline; not a network ben
 const QUEST3_STREAM_FPS := 72
 ## Preserve the existing default. 90 Hz is an explicit PCVR preference.
 const STREAM_FPS := 72
-const REFRESH_RATES := [72, 90]
+const REFRESH_RATES := [72, 90, 120]
 var stream_fps := STREAM_FPS
 var codec_choice := -1 # Unset preserves the existing device/host codec default.
 var codec_bitrates: Dictionary = {}
@@ -95,7 +95,7 @@ static func host_refresh_rates(capabilities: Dictionary) -> Array[int]:
 	# array membership checks, which otherwise reject even a supported 72 Hz.
 	for value in values:
 		if typeof(value) not in [TYPE_INT, TYPE_FLOAT] or not is_finite(float(value)): continue
-		for rate in [20, 60, 72, 90]:
+		for rate in [20, 60, 72, 90, 120]:
 			if float(value) == rate and rate not in result: result.append(rate)
 	return result
 

@@ -80,7 +80,7 @@ fn parse_reported(json:&str)->Option<Capabilities> {
     struct Reported {backend:String,codecs:Vec<String>,#[serde(default)] max_frame:Option<[u32;2]>,#[serde(default)] audio_pcm:bool,#[serde(default="legacy_refresh_rates")] refresh_rates:Vec<u32>}
     let reported:Reported=serde_json::from_str(json).ok()?;
     if !matches!(reported.backend.as_str(),"nvenc"|"amf"|"qsv") || reported.codecs.is_empty()
-        || reported.refresh_rates.is_empty() || reported.refresh_rates.iter().any(|hz|!matches!(hz,20|60|72|90))
+        || reported.refresh_rates.is_empty() || reported.refresh_rates.iter().any(|hz|!matches!(hz,20|60|72|90|120))
         || reported.codecs.iter().any(|codec|!matches!(codec.as_str(),"h264"|"h265")) {return None;}
     Some(Capabilities {refresh_rates:reported.refresh_rates,audio_pcm:reported.audio_pcm,backend:reported.backend,foveated_encoding:false,live_bitrate:false,codecs:reported.codecs,
         max_frame:reported.max_frame.filter(|[w,h]|*w>0 && *h>0),error:None})
@@ -135,6 +135,8 @@ mod tests {
 	    assert!(!qsv.refresh_rates.contains(&90));
         let fast=parse_reported(r#"{"backend":"qsv","codecs":["h264"],"refresh_rates":[20,60,72,90]}"#).unwrap();
         assert!(fast.refresh_rates.contains(&90));
+        let high=parse_reported(r#"{"backend":"qsv","codecs":["h265"],"refresh_rates":[20,60,72,90,120]}"#).unwrap();
+        assert!(high.refresh_rates.contains(&120));
         assert!(parse_reported(r#"{"backend":"qsv","codecs":["h264"],"refresh_rates":[144]}"#).is_none());
         assert!(!qsv.foveated_encoding && !qsv.live_bitrate);
         assert!(qsv.fits_eyes(1280,1344) && !qsv.fits_eyes(2064,2208));

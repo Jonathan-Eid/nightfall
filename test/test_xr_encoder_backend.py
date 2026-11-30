@@ -34,7 +34,7 @@ class EncoderSelectionTests(unittest.TestCase):
             self.assertEqual(result[3]['DRI_PRIME'],'pci-0000_04_00_0!')
             self.assertFalse(json.loads((out/'encoder-selection.json').read_text())['live_bitrate'])
 
-    def test_intel_offers_90hz_without_capping_frame_size(self):
+    def test_intel_offers_90_and_120hz_without_capping_frame_size(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);out=self.fixture(root)
             device=dict(self.devices[0],vendor='0x8086')
@@ -42,7 +42,7 @@ class EncoderSelectionTests(unittest.TestCase):
             with patch.object(backend,'driver_manifest',return_value=Path('/intel.json')),patch.object(backend,'amd_codecs',return_value=['h264']),patch.object(backend,'vaapi_max_frame',return_value=(4096,4096)):
                 backend.select(root,out,env,[device])
             report=json.loads((out/'encoder-selection.json').read_text())
-            self.assertEqual(report['refresh_rates'],[20,60,72,90])
+            self.assertEqual(report['refresh_rates'],[20,60,72,90,120])
             self.assertEqual(report['max_frame'],[4096,4096])
 
     def test_unavailable_amd_encoder_does_not_silently_use_cpu_or_other_gpu(self):

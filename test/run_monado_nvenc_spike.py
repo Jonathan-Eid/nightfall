@@ -176,6 +176,13 @@ def run_isolated(root: Path, out: Path, runtime: Path, transport):
     # Preserve the actual host audio endpoints BEFORE replacing the runtime
     # directory for XR IPC. Do not change global defaults or the user's sink.
     env.update(host_audio_environment(os.environ))
+    # The null compositor collects app frames on a fixed tick. With Monado's
+    # default 2 ms app margin, ordinary GPU contention from the desktop
+    # compositor made ~10% of 90 Hz frames finish just after their tick and get
+    # dropped (Arc 140V, 4096x2176: 79 -> 89.3 encoded fps at 5 ms). A host
+    # value still wins; frame-lag warnings record any remaining drops.
+    env.setdefault("U_PACING_APP_MIN_MARGIN_MS", "5")
+    env.setdefault("XRT_APP_FRAME_LAG_LOG_AS_LEVEL", "warn")
     process_diagnostics=bool(external_spec and (root / ".build-cache/meteor-xr/process-diagnostics.enabled").is_file())
     env.pop("METEOR_XR_WAIT_DIAGNOSTICS",None)
     if process_diagnostics: env["METEOR_XR_WAIT_DIAGNOSTICS"]="1"

@@ -118,6 +118,7 @@ extern "C" int meteor_vaapi_capabilities_v1(const char *node) {return (meteor_va
 #include "meteor_stereo_compositor.h"
 static int bridge_run(int argc,char **argv);
 static meteor_stereo_encode_v1 request;
+#include "meteor_vaapi_pipeline.h"
 static void bridge_loop() {
     if(!bridge_next(request)) return;
     VkPhysicalDeviceDrmPropertiesEXT identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
@@ -227,6 +228,17 @@ int main(int argc,char **argv) {
         // Intel iHD accepts the imported linear buffer but can read garbled pixels
         // from it during VPP. Upload through a driver-owned RGBA image on Intel.
         const bool staged_upload=gpu_properties.vendorID==0x8086;
+#ifdef METEOR_MONADO_BRIDGE
+        // Intel: GPU NV12 conversion + overlapped upload/encode. METEOR_XR_VAAPI_SERIAL
+        // restores the original serial VPP path for A/B diagnosis.
+        if(staged_upload && !std::getenv("METEOR_XR_VAAPI_SERIAL")) {
+            VkPhysicalDeviceMemoryProperties pipeline_memory;vkGetPhysicalDeviceMemoryProperties(gpu,&pipeline_memory);
+            const int result=meteor_vaapi_pipelined_bridge(api,hardware,display,gpu,device,queue,family,pipeline_memory,width,height,hevc,argv[7]);
+            api.av_buffer_unref_fn(&hardware);close(drm);
+            std::fprintf(stderr,"METEOR_ENCODER_RELEASED backend=vaapi\n");
+            return result;
+        }
+#endif
         if(!staged_upload) require(external_properties.externalMemoryProperties.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
                                    "Storage-buffer DMA-BUF export is unavailable");
         VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
@@ -642,6 +654,10 @@ extern "C" void meteor_encode_stereo_v1(const meteor_stereo_encode_v1 *input) {
     channel.wake.wait(lock, [] { return channel.completed; });
     channel.busy = false;
 }
+// The callback may run on a bridge thread after meteor_encode_stereo_v1 returns;
+// it is invoked exactly once per submitted frame, in submit order, and owns that
+// frame's callback_context. (The serial AMD path simply invokes it before return.)
+extern "C" int meteor_encode_deferred_v1() { return 1; }
 extern "C" void meteor_encode_finish_v1() {
     {
         std::lock_guard<std::mutex> lock(channel.mutex);

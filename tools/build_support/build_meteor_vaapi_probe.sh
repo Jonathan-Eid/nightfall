@@ -16,6 +16,7 @@ cp /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json /output/va
 c++ -std=c++17 -O2 -Wall -Wextra -Werror /repo/test/meteor_vaapi_features.cpp \
     $(pkg-config --cflags --libs libva libva-drm) -o /output/meteor-vaapi-features
 glslangValidator -V /repo/test/meteor_vaapi_pattern.comp -o /output/pattern.spv
+glslangValidator -V --vn meteor_nv12_comp /repo/test/meteor_nv12.comp -o /output/meteor_nv12.comp.h
 c++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers \
     /repo/test/meteor_vulkan_vaapi_probe.cpp -I/repo/meteor/third_party/ffmpeg/include \
     $(pkg-config --cflags --libs libva libva-drm libdrm vulkan) -ldl \
@@ -23,7 +24,7 @@ c++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers \
 c++ -std=c++17 -O2 -fPIC -shared -pthread -DMETEOR_MONADO_BRIDGE \
     -Wall -Wextra -Werror -Wno-missing-field-initializers \
     /repo/test/meteor_vulkan_vaapi_probe.cpp -I/repo/meteor/third_party/ffmpeg/include \
-    -I/repo/.build-cache/meteor-xr/monado-linux-spike \
+    -I/repo/.build-cache/meteor-xr/monado-linux-spike -I/output \
     $(pkg-config --cflags --libs libva libva-drm libdrm vulkan) -ldl \
     -o /output/libmeteor-vaapi-probe.so
 python3 - <<PY
@@ -33,6 +34,7 @@ layer=Path("/output/validation/VkLayer_khronos_validation.json")
 value=json.loads(layer.read_text());value["layer"]["library_path"]="./libVkLayer_khronos_validation.so"
 layer.write_text(json.dumps(value,indent=2)+"\n")
 names=["test/meteor_vaapi_features.cpp","test/meteor_vulkan_vaapi_probe.cpp","test/meteor_vaapi_pattern.comp",
+       "test/meteor_nv12.comp","test/meteor_vaapi_pipeline.h",
        "tools/build_support/build_meteor_vaapi_probe.sh","tools/build_support/Dockerfile.meteor-vaapi-probe",
        "test/meteor_encoder_channel.h","test/meteor_stereo_compositor.h",
        "test/monado_nvenc_bridge.h","test/meteor_quad_compositor.h","test/meteor_quad_math.h",

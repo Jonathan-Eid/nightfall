@@ -1,0 +1,36 @@
+#version 450
+// Packed stereo RGBA -> NV12 (BT.709, limited range) for the Intel VA-API bridge.
+// The source view is UNORM so stored display bytes are converted as-is, exactly
+// like the VA VPP path it replaces (no sRGB decode). Each invocation converts a
+// 4x2 pixel block: two little-endian Y words and one interleaved CbCr word.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D source_image;
+layout(set = 0, binding = 1, std430) writeonly buffer Nv12 { uint words[]; };
+layout(push_constant) uniform Parameters { uint width; uint height; } parameters;
+
+uint quantize(float value) { return uint(clamp(floor(value + 0.5), 0.0, 255.0)); }
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x * 4u, y = gl_GlobalInvocationID.y * 2u;
+    if (x >= parameters.width || y >= parameters.height) return;
+    const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+    const vec3 blue = vec3(-0.1145721061, -0.3854278939, 0.5);
+    const vec3 red = vec3(0.5, -0.4541529083, -0.0458470917);
+    const uint row_words = parameters.width / 4u;
+    vec3 left = vec3(0.0), right = vec3(0.0);
+    for (uint row = 0u; row < 2u; ++row) {
+        uint packed = 0u;
+        for (uint column = 0u; column < 4u; ++column) {
+            const vec3 rgb = texelFetch(source_image, ivec2(x + column, y + row), 0).rgb;
+            packed |= quantize(16.0 + 219.0 * dot(rgb, luma)) << (8u * column);
+            if (column < 2u) left += rgb; else right += rgb;
+        }
+        words[(y + row) * row_words + x / 4u] = packed;
+    }
+    left *= 0.25; right *= 0.25;
+    const uint chroma = quantize(128.0 + 224.0 * dot(left, blue)) |
+        (quantize(128.0 + 224.0 * dot(left, red)) << 8u) |
+        (quantize(128.0 + 224.0 * dot(right, blue)) << 16u) |
+        (quantize(128.0 + 224.0 * dot(right, red)) << 24u);
+    words[parameters.width * parameters.height / 4u + (y / 2u) * row_words + x / 4u] = chroma;
+}

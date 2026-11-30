@@ -18,15 +18,108 @@ static uint64_t meteor_encoded_bytes;
 static VkFormat meteor_last_source_formats[2];
 static bool meteor_raw_finish(void);
 
+// Deferred bridges (meteor_encode_deferred_v1) return once the GPU no longer
+// needs the borrowed images and later invoke the callback exactly once per
+// submitted frame, in submit order, possibly on a bridge thread. Each callback
+// owns its frame's wire metadata, so a packet is always paired with the poses it
+// was rendered for. Paths are resolved once on the compositor thread because
+// meteor_probe_path() is single-threaded.
+static bool meteor_encoder_deferred;
+static bool meteor_deferred_failed_flag;
+static meteor_delivery_mutex meteor_deferred_mutex = METEOR_DELIVERY_MUTEX_INIT;
+// Portable (Linux/Windows) flag shared by the compositor and bridge threads.
+static bool meteor_deferred_failed(void)
+{
+    meteor_delivery_lock(&meteor_deferred_mutex);
+    bool failed = meteor_deferred_failed_flag;
+    meteor_delivery_unlock(&meteor_deferred_mutex);
+    return failed;
+}
+static void meteor_deferred_set_failed(bool failed)
+{
+    meteor_delivery_lock(&meteor_deferred_mutex);
+    meteor_deferred_failed_flag = failed;
+    meteor_delivery_unlock(&meteor_deferred_mutex);
+}
+static char meteor_deferred_output_path[4096], meteor_deferred_meta_path[4096], meteor_deferred_ack_path[4096];
+struct meteor_deferred_frame {
+    struct meteor_stereo_encode_v1 metadata; // Wire metadata only; GPU handles are cleared.
+    int64_t source_time_ns;
+    uint64_t submitted_us;
+};
+
+static bool meteor_deferred_record(struct meteor_deferred_frame *frame, uint32_t packet_length)
+{
+    struct stat output_stat;
+    if (stat(meteor_deferred_output_path, &output_stat) != 0) return false;
+    uint64_t offset = meteor_encoded_bytes;
+    const bool recording = S_ISREG(output_stat.st_mode);
+    if (recording ? (uint64_t)output_stat.st_size <= offset : packet_length == 0) return false;
+    uint64_t bytes = recording ? (uint64_t)output_stat.st_size - offset : packet_length;
+    meteor_encoded_bytes += bytes;
+    const struct meteor_stereo_encode_v1 *m = &frame->metadata;
+    bool continuous = getenv("METEOR_CONTINUOUS_FRAMES") != NULL;
+    FILE *meta = fopen(meteor_deferred_meta_path, continuous ? "a" : "w");
+    if (!meta) return false;
+    fprintf(meta, "{\"source_time_ns\":%lld,", (long long)frame->source_time_ns);
+    fprintf(meta, "\"schema\":1,\"projection\":%u,\"frame_id\":%llu,\"display_time_ns\":%lld,\"offset\":%llu,\"bytes\":%llu,\"width\":%u,\"height\":%u,\"views\":[",
+        m->projection_present, (unsigned long long)m->frame_id, (long long)m->display_ns,
+        (unsigned long long)offset, (unsigned long long)bytes, m->eye_size * 2, m->eye_height);
+    for (int eye = 0; eye < 2; ++eye) {
+        const float *v = m->views + eye * 11;
+        fprintf(meta, "%s{\"position\":[%.9g,%.9g,%.9g],\"orientation\":[%.9g,%.9g,%.9g,%.9g],\"fov\":[%.9g,%.9g,%.9g,%.9g]}",
+            eye ? "," : "", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]);
+    }
+    fprintf(meta, "]}\n");
+    if (fclose(meta) != 0) return false;
+    FILE *ack = fopen(meteor_deferred_ack_path, "w");
+    if (!ack) return false;
+    fprintf(ack, "%lld\n", (long long)m->display_ns);
+    if (fclose(ack) != 0) return false;
+    fprintf(stderr, "METEOR_ENCODE_OK frame=%llu timestamp=%lld eyes=2 readback=none\n",
+        (unsigned long long)m->frame_id, (long long)m->display_ns);
+    return true;
+}
+
+static int meteor_encoded_deferred(void *context, const uint8_t *data, uint32_t length)
+{
+    struct meteor_deferred_frame *frame = (struct meteor_deferred_frame *)context;
+    if (!frame) return 0;
+    bool ok = !meteor_deferred_failed();
+    const char *direct_port = getenv("METEOR_XR_DIRECT_PORT");
+    if (ok && direct_port) {
+        struct meteor_owned_packet packet = {0};
+        ok = meteor_encoded_copy(&packet, data, length);
+        bool async = ok && getenv("METEOR_XR_ASYNC_DELIVERY") != NULL;
+        if (ok) ok = async ? meteor_async_enqueue(&frame->metadata, &packet, direct_port) : meteor_direct_send(&frame->metadata, &packet, direct_port);
+        free(packet.bytes);
+        if (!ok) fprintf(stderr, "METEOR_DIRECT_FAILED frame\n");
+        else fprintf(stderr, "%s frame=%llu bytes=%u\n", async ? "METEOR_ASYNC_QUEUED" : "METEOR_DIRECT_OK",
+            (unsigned long long)frame->metadata.frame_id, length);
+    }
+    if (ok) ok = meteor_deferred_record(frame, length);
+    fprintf(stderr, "METEOR_DEFERRED_PACKET frame=%llu latency_us=%llu ok=%d\n", (unsigned long long)frame->metadata.frame_id,
+        (unsigned long long)(meteor_direct_now_us() - frame->submitted_us), ok);
+    // Failure is reported to the next submission (and the raw worker), never by
+    // killing the bridge: a disconnected headset must end the session cleanly.
+    if (!ok) meteor_deferred_set_failed(true);
+    free(frame);
+    return 1;
+}
+
 static void meteor_encoder_shutdown(void)
 {
     if (getenv("METEOR_XR_ASYNC_ENCODE") && !meteor_raw_finish()) fprintf(stderr,"METEOR_CAPTURE_FAILED raw worker drain\n");
     if (meteor_encoder_module) {
+        // A deferred bridge flushes its queued frames through the callback here,
+        // before the delivery queue below is drained.
         meteor_encoder_finish();
         bool delivered=getenv("METEOR_XR_ASYNC_DELIVERY") ? meteor_async_finish() : meteor_direct_finish();
         if (!delivered) fprintf(stderr, "METEOR_DIRECT_FAILED shutdown\n");
         dlclose(meteor_encoder_module);
         meteor_encoder_module = NULL;
+        meteor_encoder_deferred = false;
+        meteor_deferred_set_failed(false);
         meteor_last_encoded_time = 0;
         meteor_encoded_bytes = 0;
         memset(meteor_last_source_formats,0,sizeof(meteor_last_source_formats));
@@ -54,6 +147,18 @@ meteor_encode_layer_now(struct null_compositor *c, const struct comp_layer *laye
     if (!meteor_encoder_finish) { dlclose(module); return false; }
     meteor_encoder_module = module;
     meteor_encoder_submit = encode;
+    if (first_source) {
+        symbol = dlsym(module, "meteor_encode_deferred_v1");
+        int (*deferred)(void) = NULL;
+        memcpy(&deferred, &symbol, sizeof(deferred));
+        meteor_encoder_deferred = deferred && deferred() == 1 && !getenv("METEOR_XR_SYNC_ENCODE");
+        snprintf(meteor_deferred_output_path, sizeof(meteor_deferred_output_path), "%s", meteor_probe_path("monado-stereo.h264"));
+        snprintf(meteor_deferred_meta_path, sizeof(meteor_deferred_meta_path), "%s",
+            meteor_probe_path(getenv("METEOR_CONTINUOUS_FRAMES") ? "monado-stereo.jsonl" : "monado-stereo.json"));
+        snprintf(meteor_deferred_ack_path, sizeof(meteor_deferred_ack_path), "%s", meteor_probe_path("capture-complete"));
+        fprintf(stderr, "METEOR_ENCODER_DEFERRED enabled=%d\n", meteor_encoder_deferred);
+    }
+    if (meteor_encoder_deferred && meteor_deferred_failed()) return false;
     struct vk_bundle *vk = &c->base.vk;
     struct meteor_stereo_encode_v1 input = {
         .size = sizeof(input), .layer_abi=METEOR_LAYER_ABI, .layer_stride=sizeof(struct meteor_layer_v2), .instance = vk->instance, .gpu = vk->physical_device,
@@ -179,6 +284,26 @@ meteor_encode_layer_now(struct null_compositor *c, const struct comp_layer *laye
     }
     if(!meteor_eye_formats_compatible(input.eye_formats[0],input.eye_formats[1])) return false;
     if(first_source) fprintf(stderr,"METEOR_STEREO_SOURCE shared_image=%d\n",input.eyes[0]==input.eyes[1]);
+    if (meteor_encoder_deferred) {
+        struct meteor_deferred_frame *frame = (struct meteor_deferred_frame *)calloc(1, sizeof(*frame));
+        if (!frame) return false;
+        struct meteor_stereo_encode_v1 *m = &frame->metadata;
+        m->frame_id = input.frame_id; m->display_ns = input.display_ns;
+        m->eye_size = input.eye_size; m->eye_height = input.eye_height;
+        m->projection_present = input.projection_present;
+        memcpy(m->views, input.views, sizeof(m->views));
+        frame->source_time_ns = overlay_count ? overlays[0].data.timestamp : layer->data.timestamp;
+        frame->submitted_us = meteor_direct_now_us();
+        input.encoded_callback = meteor_encoded_deferred; input.callback_context = frame;
+        input.output_path = meteor_deferred_output_path;
+        // Returns after the GPU has finished reading the borrowed images; the
+        // callback takes ownership of frame once the packet is ready.
+        vk_queue_lock(vk->main_queue);
+        meteor_encoder_submit(&input);
+        vk_queue_unlock(vk->main_queue);
+        meteor_last_encoded_time = layer->data.timestamp;
+        return !meteor_deferred_failed();
+    }
     struct meteor_owned_packet packet = {0};
     uint32_t packet_length = 0;
     const char *direct_port = getenv("METEOR_XR_DIRECT_PORT");

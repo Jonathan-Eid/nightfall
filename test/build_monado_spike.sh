@@ -40,6 +40,7 @@ if [[ "${NIGHTFALL_XR_PACKAGE_ONLY:-0}" == 1 ]]; then
         glslangValidator -V --vn "meteor_quad_$stage" "/tests/meteor_quad.$stage" -o "/out/meteor_quad.$stage.h"
         sha256sum "/tests/meteor_quad.$stage" > "/out/meteor_quad.$stage.sha256"
     done
+    glslangValidator -V --vn meteor_nv12_comp /tests/meteor_nv12.comp -o /out/meteor_nv12.comp.h
     exit 0
 fi
 glslangValidator -V /tests/meteor_gpu_scene.comp -o /out/meteor_gpu_scene.spv
@@ -52,6 +53,7 @@ for stage in vert frag; do
     glslangValidator -V --vn "meteor_quad_$stage" "/tests/meteor_quad.$stage" -o "/out/meteor_quad.$stage.h"
     sha256sum "/tests/meteor_quad.$stage" > "/out/meteor_quad.$stage.sha256"
 done
+glslangValidator -V --vn meteor_nv12_comp /tests/meteor_nv12.comp -o /out/meteor_nv12.comp.h
 c++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror -Wno-missing-field-initializers \
     /tests/monado_runtime_probe.cpp -lopenxr_loader -lvulkan -o /out/runtime-probe
 echo 'Built diagnostic capture/optional encoder-hook service and app; run the separate probes to verify each path.'

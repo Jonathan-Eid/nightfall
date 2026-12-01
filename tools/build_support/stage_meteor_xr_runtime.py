@@ -22,6 +22,9 @@ from xr_runtime_paths import socket_name
 BINARIES = (
     '.build-cache/meteor-xr/monado-linux-spike/capture-build/src/xrt/targets/service/monado-service',
     '.build-cache/meteor-xr/monado-linux-spike/capture-build/src/xrt/targets/openxr/libopenxr_monado.so',
+    # Monitoring API (read-only device/client lists) for desktop tools such as
+    # halley-setup's XR Trackers; must match this exact service build.
+    '.build-cache/meteor-xr/monado-linux-spike/capture-build/src/xrt/targets/libmonado/libmonado.so',
 )
 
 

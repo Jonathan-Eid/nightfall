@@ -32,7 +32,7 @@ while read -r driver; do args+=("-D$driver=OFF"); done < <(
     grep -oE 'XRT_BUILD_DRIVER_[A-Z0-9_]+' /source/CMakeLists.txt | sort -u)
 args+=(-DXRT_BUILD_DRIVER_SIMULATED=ON)
 cmake "${args[@]}"
-cmake --build /out/capture-build --target monado-service openxr_monado -j 4
+cmake --build /out/capture-build --target monado-service openxr_monado monado -j 4
 printf "%s\n" nightfall-meteor/monado_comp_ipc > /out/ipc-socket-name
 # Release packaging needs the bridge's shader headers, not a diagnostic app.
 if [[ "${NIGHTFALL_XR_PACKAGE_ONLY:-0}" == 1 ]]; then

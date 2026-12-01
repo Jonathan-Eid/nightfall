@@ -42,6 +42,22 @@ var _swipe_choices: Array[Button] = []
 var _swipe_reset: Button
 var _replacement: Dictionary = {}
 const FUTO_URL := "http://127.0.0.1:47951/decode"
+# Suggestions for tapped letters. Nightfall only sees its own keystrokes, so it
+# tracks the word being tapped here and drops it on any other input.
+const Autocorrect = preload("res://src/keyboard_autocorrect.gd")
+var _autocorrect := Autocorrect.new()
+var _autocorrect_task := -1
+var _tap_word := ""
+var _tap_points := PackedVector2Array()
+var _tap_capital := false
+var _tap_verbatim := false # typed in caps past the first letter (e.g. "NASA")
+var _tap_finished := false
+var _suggest_generation := 0      # bumped whenever the tracked word changes
+var _suggest_wanted := -1         # generation waiting for a worker
+var _suggest_task := -1
+var _suggest_task_generation := -1
+var _suggest_lock := Mutex.new()
+var _suggest_result: Array = []   # [generation, words] from the worker
 
 const SHORTCUT_COPY := -100
 const SHORTCUT_PASTE := -101
@@ -278,6 +294,9 @@ func _build_swipe_controls() -> void:
 	var pitch := Vector2(centers[KEY_Q]).distance_to(centers[KEY_W])
 	_swipe_bounds = _swipe_bounds.grow(pitch * 0.16)
 	_swipe.setup(centers, pitch)
+	_autocorrect.setup(centers, pitch)
+	if _autocorrect_task < 0:
+		_autocorrect_task = WorkerThreadPool.add_task(_autocorrect.load_lexicon, false, "Keyboard lexicon")
 	if OS.has_feature("android"):
 		for code in range(KEY_A, KEY_Z + 1):
 			_futo_keys.append(_futo_point(centers[code]))
@@ -334,7 +353,7 @@ func _update_swipe_hint(message := "") -> void:
 	_swipe_hint.visible = _replacement.is_empty()
 	_swipe_toggle.text = tr("Swipe: On") if _swipe_enabled else tr("Swipe: Off")
 	_swipe_hint.text = message if not message.is_empty() else (
-		(tr("Hold trigger and trace a word · Powered by FUTO Swipe") if _futo_request else tr("Hold trigger and trace a word · English")) if _swipe_enabled else tr("Tap letters to type"))
+		(tr("Hold trigger and trace a word · Powered by FUTO Swipe") if _futo_request else tr("Hold trigger and trace a word · English")) if _swipe_enabled else tr("Tap letters to type · suggestions appear here"))
 
 func _try_swipe_press(owner: int, key_code: int, pixel_pos: Vector2) -> bool:
 	_cancel_futo()
@@ -416,6 +435,7 @@ func update_swipe(owner: int, pixel_pos: Vector2, pressed: bool) -> void:
 	if not was_swipe:
 		_send_key(start_key, 3)
 		_send_key(start_key, 4)
+		_note_tap_key(start_key, shape[0])
 	else:
 		_commit_candidates(candidates, shape)
 
@@ -468,6 +488,7 @@ func _target_ready() -> bool:
 
 func _commit_candidates(raw: Array, path: PackedVector2Array) -> void:
 	invalidate_swipe_replacement()
+	_reset_tap_word()
 	if not visible or not _target_ready():
 		return
 	var words: Array[String] = []
@@ -521,8 +542,144 @@ func cancel_swipe_input() -> void:
 	_cancel_futo()
 	cancel_swipe()
 	invalidate_swipe_replacement()
+	_reset_tap_word()
+
+func _exit_tree() -> void:
+	if _autocorrect_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_autocorrect_task)
+		_autocorrect_task = -1
+	if _suggest_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_suggest_task)
+		_suggest_task = -1
+
+func _reset_tap_word() -> void:
+	_suggest_generation += 1
+	_tap_word = ""
+	_tap_points.clear()
+	_tap_capital = false
+	_tap_verbatim = false
+	_tap_finished = false
+	if _replacement.get("kind", "") == "tap":
+		invalidate_swipe_replacement()
+
+## Follow a key the user tapped so the strip can suggest the word it belongs
+## to. `at` is where the ray hit, which weighs nearby-key corrections.
+func _note_tap_key(code: int, at: Vector2) -> void:
+	if code >= KEY_A and code <= KEY_Z and not (_ctrl_on or _alt_on):
+		if _tap_finished:
+			_reset_tap_word()
+		if _tap_word.is_empty():
+			_tap_capital = _shift_on and not _caps_on
+			_tap_verbatim = _caps_on
+		elif _shift_on or _caps_on:
+			_tap_verbatim = true
+		_tap_word += char(code - KEY_A + 97)
+		_tap_points.append(at)
+	elif code == KEY_BACKSPACE and not _tap_finished and not _tap_word.is_empty():
+		_tap_word = _tap_word.left(-1)
+		_tap_points.remove_at(_tap_points.size() - 1)
+	elif code == KEY_SPACE and not _tap_word.is_empty() and not _tap_finished:
+		_tap_finished = true
+	elif code == KEY_SHIFT or code == KEY_CAPSLOCK:
+		return
+	else:
+		_reset_tap_word()
+		return
+	_show_tap_suggestions()
+
+## Ask for suggestions for the tracked word. Ranking a long misspelling takes
+## up to ~25 ms on a Quest 3, more than a frame, so it runs on a worker and the
+## strip fills in when it lands. Only one ranking runs at a time; a word that
+## changed meanwhile is ranked next, and stale results are dropped.
+func _show_tap_suggestions() -> void:
+	invalidate_swipe_replacement()
+	_suggest_generation += 1
+	if _tap_verbatim or _tap_word.length() < 2 or not visible or not _target_ready():
+		return
+	_suggest_wanted = _suggest_generation
+	_start_suggestions()
+
+func _start_suggestions() -> void:
+	if _suggest_task >= 0 or _suggest_wanted != _suggest_generation:
+		return
+	_suggest_wanted = -1
+	_suggest_task_generation = _suggest_generation
+	_suggest_task = WorkerThreadPool.add_task(_suggest_in_background.bind(
+		_suggest_generation, _tap_word, _tap_points.duplicate()), false, "Keyboard suggestions")
+
+func _suggest_in_background(generation: int, word: String, points: PackedVector2Array) -> void:
+	var words := _autocorrect.suggest(word, points)
+	_suggest_lock.lock()
+	_suggest_result = [generation, words]
+	_suggest_lock.unlock()
+	_take_suggestions.call_deferred(generation)
+
+func _take_suggestions(generation: int) -> void:
+	if _suggest_task < 0 or generation != _suggest_task_generation:
+		return
+	WorkerThreadPool.wait_for_task_completion(_suggest_task)
+	_suggest_task = -1
+	_suggest_lock.lock()
+	var result := _suggest_result
+	_suggest_result = []
+	_suggest_lock.unlock()
+	if not result.is_empty() and result[0] == _suggest_generation:
+		_present_tap_suggestions(result[1])
+	_start_suggestions()
+
+## Finish rankings still in flight now instead of on a later frame.
+func settle_suggestions() -> void:
+	while _suggest_task >= 0:
+		_take_suggestions(_suggest_task_generation)
+
+func _present_tap_suggestions(words: Array[String]) -> void:
+	if _tap_verbatim or not visible or not _target_ready():
+		return
+	# A finished word only keeps the strip when there is a fix to offer.
+	if words.is_empty() or (_tap_finished and words[0] == _tap_word):
+		return
+	_replacement = {"kind": "tap", "words": words, "browser": _focused_browser(),
+		"streaming": main.is_streaming, "expires": Time.get_ticks_msec() + CORRECTION_MSEC}
+	for i in range(words.size()):
+		_swipe_choices[i].text = _tap_display(words[i])
+		_swipe_choices[i].show()
+	_update_swipe_hint()
+
+func _tap_display(word: String) -> String:
+	return word.substr(0, 1).to_upper() + word.substr(1) if _tap_capital else word
+
+## Replace the tracked word with a suggestion, rewriting only the letters that
+## differ, and end it with a space.
+func _select_tap_word(index: int) -> void:
+	if not _can_replace_swipe() or index < 0 or index >= _replacement.words.size():
+		invalidate_swipe_replacement()
+		return
+	var chosen: String = _replacement.words[index]
+	var typed := _tap_word
+	var finished := _tap_finished
+	var capital := _tap_capital
+	invalidate_swipe_replacement()
+	var prefix := 0
+	while prefix < mini(typed.length(), chosen.length()) and typed[prefix] == chosen[prefix]:
+		prefix += 1
+	for _step in range(typed.length() - prefix + (1 if finished else 0)):
+		_tap_swipe_key(KEY_BACKSPACE)
+	for i in range(prefix, chosen.length()):
+		var code := KEY_A + chosen.unicode_at(i) - 97
+		if i == 0 and capital and not _shift_on and not _caps_on:
+			_send_key(KEY_SHIFT, 3)
+			_tap_swipe_key(code)
+			_send_key(KEY_SHIFT, 4)
+		else:
+			_tap_swipe_key(code)
+	_tap_swipe_key(KEY_SPACE)
+	_reset_tap_word()
+	_update_swipe_hint(chosen)
 
 func _select_swipe_word(index: int) -> void:
+	if _replacement.get("kind", "") == "tap":
+		_select_tap_word(index)
+		return
 	if not _can_replace_swipe() or index < 0 or index >= _replacement.words.size():
 		invalidate_swipe_replacement()
 		return
@@ -630,6 +787,7 @@ func handle_pointer(pixel_pos: Vector2, clicking: bool, was_clicking: bool, hand
 		var key_code = _key_from_pos(pixel_pos)
 		if key_code != -1:
 			_on_key_press(key_code)
+			_note_tap_key(key_code, pixel_pos)
 	elif not clicking and was_clicking:
 		var ev = InputEventMouseButton.new()
 		ev.position = pixel_pos
@@ -668,6 +826,7 @@ func handle_secondary_key(pixel_pos: Vector2, pressed: bool):
 		return
 	if SHORTCUT_CHORDS.has(key_code):
 		_send_shortcut(key_code)
+		_reset_tap_word()
 		return
 	if key_code in [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_CAPSLOCK]:
 		_on_key_press(key_code)
@@ -676,6 +835,7 @@ func handle_secondary_key(pixel_pos: Vector2, pressed: bool):
 	else:
 		_send_key(key_code, 3)
 		_held_keys_secondary[key_code] = true
+		_note_tap_key(key_code, pixel_pos)
 
 func handle_secondary_pointer(pixel_pos: Vector2):
 	if not visible:
@@ -791,13 +951,25 @@ func _deactivate_trackpad():
 		main.stream_backend.send_mouse_button_event(8, 3)
 		_tp_right_clicking = false
 
+# Keys sit 6 px (3 mm) apart. A ray that lands in that gap belongs to the
+# nearest key rather than typing nothing; the margin stops short of the edges
+# of the keyboard and the suggestion strip.
+const KEY_GAP_SNAP := 3.5
+
 func _key_from_pos(pixel_pos: Vector2) -> int:
+	var nearest := -1
+	var nearest_distance := KEY_GAP_SNAP
 	for kd in _key_data:
 		var btn = kd["btn"]
-		if pixel_pos.x >= btn.position.x and pixel_pos.x <= btn.position.x + btn.size.x \
-			and pixel_pos.y >= btn.position.y and pixel_pos.y <= btn.position.y + btn.size.y:
+		var dx := maxf(maxf(btn.position.x - pixel_pos.x, pixel_pos.x - (btn.position.x + btn.size.x)), 0.0)
+		var dy := maxf(maxf(btn.position.y - pixel_pos.y, pixel_pos.y - (btn.position.y + btn.size.y)), 0.0)
+		if dx == 0.0 and dy == 0.0:
 			return kd["key"]
-	return -1
+		var distance := Vector2(dx, dy).length()
+		if distance <= nearest_distance:
+			nearest = kd["key"]
+			nearest_distance = distance
+	return nearest
 
 func _focused_browser() -> RefCounted:
 	var browser: RefCounted = main.get("browser_prototype")

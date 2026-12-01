@@ -6,6 +6,12 @@ Nightfall types its first choice and a space, then shows that word and up to two
 
 Alternatives expire after a few seconds or when Nightfall sees a new typing, pointer, or focus action. Don't tap an alternative if somebody moved the cursor or edited the field directly on the PC in the meantime: Nightfall cannot see edits or focus changes made outside the stream. The existing keyboard input path sends the word; the desktop's keyboard layout still applies. Tap letters for names, symbols, and words the recognizer misses.
 
+## Suggestions while tapping
+
+Tapped letters type immediately, as before. Once a word has two letters, the strip below the keys suggests up to three words: spelling fixes such as **teh → the** or **recive → receive**, and completions such as **hel → help**. This works with **Swipe: On** or **Off** and with either controller. Tap a suggestion to rewrite only the letters that differ and add a space. A word you started with Shift keeps its capital. After **Space**, a misspelled word keeps its fix in the strip for a few seconds; a correctly spelled one clears the strip. Words typed in capitals, such as acronyms, are left alone, and nothing is ever changed unless you tap a suggestion.
+
+Suggestions use where the ray actually landed, not just which key registered: a tap on the edge between W and E counts as almost as likely an E. Ranking runs off the render thread, so a long word does not stall the headset view. Like swipe alternatives, suggestions only follow typing done on this keyboard and end on any other key, pointer, or focus change. They come from the same English word list as the swipe recognizer, which has no apostrophes, so contractions such as *don't* still need the apostrophe key. Taps that land in the thin gap between two keys go to the nearer key instead of typing nothing.
+
 In the USB development preview, FUTO Swipe ranks English words on the connected PC via a loopback-only decoder. If it is unavailable, Nightfall uses its built-in recognizer. The personal correction history stays on the headset in either case.
 
 ## Run the FUTO USB preview backend on Linux

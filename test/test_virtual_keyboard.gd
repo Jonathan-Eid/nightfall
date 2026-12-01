@@ -22,7 +22,7 @@ func _init():
 	call_deferred("_run")
 
 func _run() -> void:
-	if not _test_swipe_input() or not _test_swipe_correction():
+	if not _test_swipe_input() or not _test_swipe_correction() or not _test_tap_suggestions():
 		quit(1)
 		return
 	_test_shortcut_row()
@@ -134,6 +134,164 @@ func _test_swipe_correction() -> bool:
 		push_error("Swipe correction test failed: replace=%s persisted=%s expired=%s" % [correct, learned, stale])
 	owner.free()
 	return confirmed and correct and learned and stale
+
+func _keys(codes: Array) -> Array:
+	var events: Array = []
+	for key in codes:
+		events.append_array([[key, 3], [key, 4]])
+	return events
+
+func _tap(keyboard, at: Vector2) -> void:
+	keyboard.handle_pointer(at, true, false)
+	keyboard.handle_pointer(at, false, true)
+	keyboard.settle_suggestions()
+
+func _test_tap_suggestions() -> bool:
+	var owner := Owner.new()
+	root.add_child(owner)
+	var keyboard := VirtualKeyboard.new(owner)
+	owner.add_child(keyboard)
+	keyboard.build()
+	keyboard.show()
+	keyboard._autocorrect.load_lexicon()
+	var centers := {}
+	for data in keyboard._key_data:
+		centers[data.key] = data.btn.get_rect().get_center()
+	var choice: Vector2 = keyboard._swipe_choices[0].get_rect().get_center()
+	var failures: Array[String] = []
+
+	# A tap in the gap between keys goes to the nearer key instead of nowhere,
+	# but the snap does not reach past the gap.
+	var q: Rect2 = keyboard._key_data.filter(func(d): return d.key == KEY_Q)[0].btn.get_rect()
+	var w: Rect2 = keyboard._key_data.filter(func(d): return d.key == KEY_W)[0].btn.get_rect()
+	var gap_y := q.get_center().y
+	if keyboard._key_from_pos(Vector2(q.end.x + 1.0, gap_y)) != KEY_Q \
+			or keyboard._key_from_pos(Vector2(w.position.x - 1.0, gap_y)) != KEY_W:
+		failures.append("a tap in the gap between Q and W must reach the nearer key")
+	var left_edge: float = keyboard._key_data.map(func(d): return d.btn.position.x).min()
+	if keyboard._key_from_pos(Vector2(left_edge - 10.0, gap_y)) != -1:
+		failures.append("the gap snap must not reach well outside the keys")
+	var below_q := Vector2(q.get_center().x, q.end.y + 2.0)
+	if keyboard._key_from_pos(below_q) == -1:
+		failures.append("a tap between rows must reach a key")
+
+	# Rankings on the real key layout, for misspellings typed dead-centre.
+	var expected := {"helo": "hello", "teh": "the", "adn": "and", "wierd": "weird",
+		"recive": "receive", "thier": "their", "goign": "going", "jist": "just",
+		"definately": "definitely", "keybaord": "keyboard", "pleasw": "please"}
+	for word in expected:
+		var taps := PackedVector2Array()
+		for i in range(word.length()):
+			taps.append(centers[KEY_A + word.unicode_at(i) - 97])
+		var top: Array[String] = keyboard._autocorrect.suggest(word, taps)
+		if top.is_empty() or top[0] != expected[word]:
+			failures.append("'%s' must rank '%s' first, got %s" % [word, expected[word], top])
+
+	# Rankings run on a worker. Taps that land before a ranking finishes only
+	# ever show suggestions for the latest word.
+	var fast := [KEY_K, KEY_E, KEY_Y, KEY_B, KEY_A, KEY_O, KEY_R, KEY_D]
+	for key in fast + [KEY_ENTER]:
+		keyboard.handle_pointer(centers[key], true, false)
+		keyboard.handle_pointer(centers[key], false, true)
+	if keyboard._suggest_task < 0:
+		failures.append("a ranking must still be in flight when Enter lands")
+	keyboard.settle_suggestions()
+	if keyboard._swipe_choices[0].visible:
+		failures.append("a ranking that lands after the word ended must be dropped")
+	for key in fast:
+		keyboard.handle_pointer(centers[key], true, false)
+		keyboard.handle_pointer(centers[key], false, true)
+	keyboard.settle_suggestions()
+	if keyboard._swipe_choices[0].text != "keyboard" or keyboard._tap_word != "keybaord":
+		failures.append("fast taps must settle on the latest word, got %s" % keyboard._swipe_choices[0].text)
+	_tap(keyboard, centers[KEY_ENTER])
+	owner.stream_backend.keys.clear()
+
+	# Tapped letters type immediately and the strip offers a correction.
+	for key in [KEY_T, KEY_E, KEY_H]:
+		_tap(keyboard, centers[key])
+	if owner.stream_backend.keys != _keys([KEY_T, KEY_E, KEY_H]):
+		failures.append("taps must type their letters unchanged")
+	if not (keyboard._swipe_choices[0].visible and keyboard._swipe_choices[0].text == "the"):
+		failures.append("'teh' must offer 'the' first, got %s" % keyboard._swipe_choices[0].text)
+	# Choosing it rewrites only what differs, then adds a space.
+	owner.stream_backend.keys.clear()
+	_tap(keyboard, choice)
+	if owner.stream_backend.keys != _keys([KEY_BACKSPACE, KEY_BACKSPACE, KEY_H, KEY_E, KEY_SPACE]):
+		failures.append("choosing 'the' over 'teh' sent %s" % [owner.stream_backend.keys])
+	# The choice is spent: pressing the strip again sends nothing.
+	owner.stream_backend.keys.clear()
+	_tap(keyboard, choice)
+	if not owner.stream_backend.keys.is_empty():
+		failures.append("a used suggestion must not type again")
+
+	# After Space, a misspelled word can still be fixed, including its space.
+	owner.stream_backend.keys.clear()
+	for key in [KEY_T, KEY_E, KEY_H, KEY_SPACE]:
+		_tap(keyboard, centers[key])
+	if not (keyboard._swipe_choices[0].visible and keyboard._swipe_choices[0].text == "the"):
+		failures.append("a finished 'teh' must still offer 'the'")
+	owner.stream_backend.keys.clear()
+	_tap(keyboard, choice)
+	if owner.stream_backend.keys != _keys([KEY_BACKSPACE, KEY_BACKSPACE, KEY_BACKSPACE, KEY_H, KEY_E, KEY_SPACE]):
+		failures.append("fixing a finished word sent %s" % [owner.stream_backend.keys])
+
+	# A correctly spelled finished word needs no strip.
+	for key in [KEY_T, KEY_H, KEY_E, KEY_SPACE]:
+		_tap(keyboard, centers[key])
+	if keyboard._swipe_choices[0].visible:
+		failures.append("a correct word must not keep suggestions after Space")
+
+	# Backspace edits the tracked word; other keys end it.
+	for key in [KEY_H, KEY_E, KEY_L, KEY_P, KEY_BACKSPACE]:
+		_tap(keyboard, centers[key])
+	if keyboard._tap_word != "hel":
+		failures.append("backspace must remove the last tracked letter, got %s" % keyboard._tap_word)
+	_tap(keyboard, centers[KEY_ENTER])
+	if keyboard._tap_word != "" or keyboard._swipe_choices[0].visible:
+		failures.append("Enter must end the tracked word and hide suggestions")
+
+	# A word typed with Shift keeps its capital when corrected.
+	owner.stream_backend.keys.clear()
+	_tap(keyboard, centers[KEY_SHIFT])
+	_tap(keyboard, centers[KEY_W])
+	_tap(keyboard, centers[KEY_SHIFT])
+	for key in [KEY_I, KEY_E, KEY_R, KEY_D]:
+		_tap(keyboard, centers[key])
+	owner.stream_backend.keys.clear()
+	if keyboard._swipe_choices[0].text == "Weird":
+		_tap(keyboard, choice)
+		# Only "ierd" is rewritten; the capital W stays as typed.
+		if owner.stream_backend.keys != _keys([KEY_BACKSPACE, KEY_BACKSPACE, KEY_BACKSPACE, KEY_BACKSPACE, KEY_E, KEY_I, KEY_R, KEY_D, KEY_SPACE]):
+			failures.append("keeping the capital W sent %s" % [owner.stream_backend.keys])
+	else:
+		failures.append("'Wierd' must offer 'Weird', got %s" % keyboard._swipe_choices[0].text)
+	# Words typed in caps (acronyms) are left alone.
+	_tap(keyboard, centers[KEY_SHIFT])
+	for key in [KEY_N, KEY_A, KEY_S, KEY_A]:
+		_tap(keyboard, centers[key])
+	_tap(keyboard, centers[KEY_SHIFT])
+	if keyboard._swipe_choices[0].visible:
+		failures.append("an all-caps word must not get suggestions")
+	_tap(keyboard, centers[KEY_SPACE])
+
+	# Suggestions also follow typing with swipe turned off, and pointer or focus
+	# changes outside the keyboard drop the tracked word.
+	var toggle: Vector2 = keyboard._swipe_toggle.get_rect().get_center()
+	_tap(keyboard, toggle)
+	for key in [KEY_T, KEY_E, KEY_H]:
+		_tap(keyboard, centers[key])
+	if not (keyboard._swipe_choices[0].visible and keyboard._swipe_choices[0].text == "the"):
+		failures.append("tap suggestions must work with swipe off")
+	keyboard.cancel_swipe_input()
+	if keyboard._tap_word != "" or keyboard._swipe_choices[0].visible:
+		failures.append("cancelling input must drop the tracked word")
+	_tap(keyboard, toggle)
+
+	for failure in failures:
+		push_error(failure)
+	owner.free()
+	return failures.is_empty()
 
 func _test_focus_loss() -> void:
 	var owner := Owner.new()

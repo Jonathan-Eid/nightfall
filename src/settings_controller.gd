@@ -1743,12 +1743,47 @@ func poll_usb_link_status(delta: float):
 	if main._ui_usb_link_btn.get_meta(UIController.OPTION_VALUE_META, "") != label:
 		main.ui_controller.update_option_btn(main._ui_usb_link_btn, label)
 	if up and not _usb_link_was_up:
-		_learn_usb_addresses()
+		_usb_learn_attempt = 0
+		_usb_learn_next_ms = 0
 	_usb_link_was_up = up
 	if up:
+		_maybe_learn_usb_addresses()
 		_maybe_return_to_usb_link()
 
 var _usb_link_was_up := false
+
+# The headset's end of the cable reports "up" a few seconds before the PC
+# has an address on it and advertises there (NetworkManager, then mDNS), so
+# a single browse on the link-up edge usually finds nothing. Keep browsing,
+# backing off, while a saved host still has no address on the cable.
+var _usb_learn_attempt := 0
+var _usb_learn_next_ms := 0
+var _usb_learn_in_flight := false
+
+func _maybe_learn_usb_addresses() -> void:
+	if _usb_learn_in_flight or main.stream_backend == null:
+		return
+	if not hosts_missing_usb_address(main.stream_backend.get_hosts()):
+		return
+	var now := Time.get_ticks_msec()
+	if now < _usb_learn_next_ms:
+		return
+	_usb_learn_next_ms = now + usb_learn_retry_delay_ms(_usb_learn_attempt)
+	_usb_learn_attempt += 1
+	_usb_learn_in_flight = true
+	await _learn_usb_addresses()
+	_usb_learn_in_flight = false
+
+## True while some saved host has no address on the USB Link yet.
+static func hosts_missing_usb_address(hosts: Array) -> bool:
+	for host in hosts:
+		if str(host.get("usb_address", "")).is_empty():
+			return true
+	return false
+
+## Wait before the next USB Link browse: 2s, doubling, capped at 30s.
+static func usb_learn_retry_delay_ms(attempt: int) -> int:
+	return mini(2000 << mini(attempt, 5), 30000)
 
 # Streams use the cable only for hosts with a saved usb_address, which used
 # to be learned only by pairing over the cable: a PC paired over Wi-Fi kept

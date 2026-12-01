@@ -22,6 +22,11 @@ jobs:
         run: python3 tools/quality/check_generated_files.py
       - name: Check compiled Android toolchain cache guards
         run: python3 tools/ci/test_native_xr_cache.py
+      - name: Test FUTO encoder input features
+        run: |
+          classes="$(mktemp -d "$RUNNER_TEMP/futo-java.XXXXXX")"
+          javac -d "$classes" android/src/main/java/com/godot/game/FutoSwipeFeatures.java test/FutoSwipeFeaturesTest.java
+          java -cp "$classes" com.godot.game.FutoSwipeFeaturesTest
 
   gdscript:
     name: GDScript

@@ -136,6 +136,12 @@ public class GodotApp extends GodotActivity {
 	public static WifiManager.MulticastLock multicastLock;
 	private static Context appContext;
 
+	// Kept in this process; never routes keyboard strokes over the network.
+	public static void warmUpFutoSwipe() { FutoSwipe.warmUp(appContext); }
+	public static int futoSwipeStatus() { return FutoSwipe.status(); }
+	public static int submitFutoSwipe(String stroke) { return FutoSwipe.submit(stroke); }
+	public static String takeFutoSwipe(int ticket) { return FutoSwipe.take(ticket); }
+
 	static {
 		if (BuildConfig.FLAVOR.equals("mono")) {
 			try {

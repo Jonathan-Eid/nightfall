@@ -12,35 +12,17 @@ Tapped letters type immediately, as before. Once a word has two letters, the str
 
 Suggestions use where the ray actually landed, not just which key registered: a tap on the edge between W and E counts as almost as likely an E. Ranking runs off the render thread, so a long word does not stall the headset view. Like swipe alternatives, suggestions only follow typing done on this keyboard and end on any other key, pointer, or focus change. They come from the same English word list as the swipe recognizer, which has no apostrophes, so contractions such as *don't* still need the apostrophe key. Taps that land in the thin gap between two keys go to the nearer key instead of typing nothing.
 
-In the USB development preview, FUTO Swipe ranks English words on the connected PC via a loopback-only decoder. If it is unavailable, Nightfall uses its built-in recognizer. The personal correction history stays on the headset in either case.
+## On-headset recognition
 
-## Run the FUTO USB preview backend on Linux
+**Powered by FUTO Swipe.** The Android APK runs the FUTO Swipe Model encoder and upstream beam ranker on the Quest CPU with Nightfall's English vocabulary. It does not use the Android system keyboard, a PC decoder, USB debugging, or a network request. Nightfall falls back to its built-in recognizer if the model is still warming up, times out, or cannot decode a stroke. Learning stays on the headset.
 
-The standard keyboard works without this helper. This optional preview uses a local decoder and only listens on the PC loopback interface. It does not store or log swipes; the headset keeps its own correction history. Keep the USB debugging connection in place while using it.
+The Android build fetches and checks the pinned model and CPU ExecuTorch runtime, builds the upstream ranker, and packages them with their notices. They are not checked into the Nightfall repository. See `tools/swipe-preview/prepare_android.sh` for the pinned build inputs. `tools/swipe-preview/serve.py` remains available for replay on a Linux development machine; the headset APK does not contact it.
 
-From the Nightfall repository root, with `adb`, Git, curl, and a C++17 compiler installed:
+## Compare the recognizers on your own swipes
 
-```sh
-bash tools/swipe-preview/prepare.sh
-```
+Tap **Swipe test** below the keyboard's trackpad, then trace the 16 words it shows, in order. Both recognizers see the same stroke. Taps don't advance the test, and it never types into your desktop or trains swipe learning. The test shows the paired results and keeps a device-local report with the prompt labels, stroke shapes, ranks, and timing. Choose **Exit test** to return to typing.
 
-This fetches the pinned, unmodified FUTO Swipe Model separately from the app and builds the pinned upstream beam-search implementation. Read `FUTO-MODEL-LICENSE.md` in the runtime directory before distributing the model. The model and compiled decoder are not in the Nightfall repository or APK.
-
-Run the following from the same directory, using a Python environment with CPU builds of PyTorch and ExecuTorch, plus NumPy. The preview was tested with Python 3.12, ExecuTorch 1.6.0+cpu, PyTorch 2.15.0+cpu, and NumPy 2.5.5:
-
-```sh
-python tools/swipe-preview/serve.py \
-  --runtime "${NIGHTFALL_SWIPE_RUNTIME:-${XDG_CACHE_HOME:-$HOME/.cache}/nightfall-swipe}" \
-  --lexicon src/assets/keyboard_swipe/en_frequency.txt
-```
-
-In another terminal, select the Quest shown by `adb devices -l` and run:
-
-```sh
-adb -s YOUR_QUEST_SERIAL reverse tcp:47951 tcp:47951
-```
-
-Re-establish that mapping if it disappears after a USB reconnection. To stop the preview, stop the Python process and run `adb -s YOUR_QUEST_SERIAL reverse --remove tcp:47951`.
+Both controllers use recent pre-squeeze aim to help steady key presses and swipe starts. A swipe that ends on the letters uses the last stable held aim if the release dips. Releasing off the letters still cancels.
 
 ## Recognition and sources
 

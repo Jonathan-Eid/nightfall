@@ -313,6 +313,12 @@ else
   sed -i "/implementation \"androidx.documentfile:documentfile/a\\\\n    implementation \"com.google.ai.edge.litert:litert:1.4.2\"\\n    implementation \"com.google.ai.edge.litert:litert-gpu-api:1.4.2\"\\n    implementation files(\"../libs/$LITERT_GPU_AAR_NAME\")" android/build/build.gradle
 fi
 sed -i "s|main.res.srcDirs += \['res'\]|main.res.srcDirs += ['res']\n        main.assets.srcDirs += ['nightfallAssets']|" android/build/build.gradle
+# Keep FUTO local to the APK; neither the source repository nor the PC host ships weights.
+SWIPE_VARIANT=release
+if [ "$PRESET" = "NightfallDev" ]; then SWIPE_VARIANT=debug; fi
+bash "$SCRIPT_DIR/tools/swipe-preview/prepare_android.sh" "$SCRIPT_DIR/android/build" "$SWIPE_VARIANT"
+cp android/src/main/java/com/godot/game/FutoSwipe{,Features}.java android/build/src/main/java/com/godot/game/
+sed -i '/implementation "androidx.documentfile:documentfile/a\    implementation files("nightfallDependencies/executorch-1.6.0-xnnpack.aar")\n    implementation "com.facebook.fbjni:fbjni:0.7.0"\n    implementation "com.facebook.soloader:nativeloader:0.10.5"' android/build/build.gradle
 # mmap'd via AssetManager.openFd() at runtime (DepthEstimator.java), which requires
 # the entry be stored uncompressed in the APK
 sed -i '/ignoreAssetsPattern/a\            noCompress "tflite"' android/build/build.gradle
@@ -345,6 +351,15 @@ if [ ! -f "$OUTPUT" ]; then
   echo "Error: $OUTPUT not created"
   exit 1
 fi
+
+apk_members="$(unzip -Z1 "$OUTPUT")"
+for swipe_entry in lib/arm64-v8a/{libexecutorch.so,libfbjni.so,libnightfall_swipe_rank.so} \
+    assets/nightfall_swipe/{encoder.pte,en_frequency.txt,FUTO-MODEL-LICENSE.md,FUTO-RANKER-LICENSE.txt,EXECUTORCH-LICENSE.txt}; do
+  if ! grep -Fxq "$swipe_entry" <<< "$apk_members"; then
+    echo "Error: $OUTPUT is missing $swipe_entry" >&2
+    exit 1
+  fi
+done
 if [ "$PCVR_ALVR" = "ON" ] && ! unzip -Z1 "$OUTPUT" | grep -Fx 'lib/arm64-v8a/libalvr_client_core.so' >/dev/null; then
   echo "Error: optional PCVR core was not packaged" >&2
   exit 1

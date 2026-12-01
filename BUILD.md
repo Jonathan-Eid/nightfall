@@ -300,6 +300,9 @@ What `build.sh` does:
 7. Exports the APK via Godot headless
 8. Cleans up `android/build/` and optionally installs via ADB
 
+[Quest swipe verification](docs/research/gesture-decoder-quest.md) covers the
+pinned on-device encoder build and paired recognizer test.
+
 The compatibility entry point delegates focused work to scripts under
 `tools/build_support/`: `build_android.sh` and `build_linux.sh` own platform
 packaging, `package_android_models.sh` owns the Android model manifest, and

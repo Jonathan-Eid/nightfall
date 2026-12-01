@@ -32,8 +32,14 @@ var _swipe_toggle: Button
 var _swipe_hint: Label
 var _swipe_trail: Line2D
 var _swipe_bounds: Rect2
-var _futo_request: HTTPRequest
+var _futo_app: Object
+var _futo_pending: Dictionary = {}
+const SwipeBench = preload("res://src/keyboard_swipe_bench.gd")
+var _swipe_bench: SwipeBench
+var _bench_futo_ticket := 0
+var _bench_futo_done := Callable()
 var _futo_keys: Array = []
+const FUTO_DEADLINE_MSEC := 250
 const LEARN_LIMIT := 128
 const CORRECTION_MSEC := 5500
 var _learn_path := "user://nightfall-swipe-learning-v1.json"
@@ -41,7 +47,6 @@ var _learned_swipes: Array[Dictionary] = []
 var _swipe_choices: Array[Button] = []
 var _swipe_reset: Button
 var _replacement: Dictionary = {}
-const FUTO_URL := "http://127.0.0.1:47951/decode"
 # Suggestions for tapped letters. Nightfall only sees its own keystrokes, so it
 # tracks the word being tapped here and drops it on any other input.
 const Autocorrect = preload("res://src/keyboard_autocorrect.gd")
@@ -297,13 +302,14 @@ func _build_swipe_controls() -> void:
 	_autocorrect.setup(centers, pitch)
 	if _autocorrect_task < 0:
 		_autocorrect_task = WorkerThreadPool.add_task(_autocorrect.load_lexicon, false, "Keyboard lexicon")
-	if OS.has_feature("android"):
-		for code in range(KEY_A, KEY_Z + 1):
-			_futo_keys.append(_futo_point(centers[code]))
-		_futo_request = HTTPRequest.new()
-		_futo_request.timeout = 0.45
-		_futo_request.body_size_limit = 2048
-		add_child(_futo_request)
+	for code in range(KEY_A, KEY_Z + 1):
+		_futo_keys.append(_futo_point(centers[code]))
+	if OS.has_feature("android") and Engine.has_singleton("JavaClassWrapper"):
+		var app = Engine.get_singleton("JavaClassWrapper").wrap("com.godot.game.GodotApp")
+		# JavaClass dispatches through callp; has_method only sees Godot methods.
+		if app:
+			_futo_app = app
+			_futo_app.warmUpFutoSwipe()
 
 	_swipe_trail = Line2D.new()
 	_swipe_trail.width = 10
@@ -337,6 +343,53 @@ func _build_swipe_controls() -> void:
 	_swipe_reset.text = tr("Reset swipe learning")
 	_load_swipe_learning()
 	_update_swipe_hint()
+	_swipe_bench = SwipeBench.new()
+	_kb_root.add_child(_swipe_bench)
+	_swipe_bench.configure(_swipe_bounds, centers, SwipeBench.make_baseline(centers, pitch),
+		_bench_decode_futo, true, _bench_cancel_futo, 5.0, true)
+	_swipe_bench.active_changed.connect(_bench_mode_changed)
+	visibility_changed.connect(_bench_visibility_changed)
+
+func _bench_mode_changed(_active: bool) -> void:
+	release_for_focus_loss()
+	if trackpad_active:
+		_deactivate_trackpad()
+
+func _bench_visibility_changed() -> void:
+	if not is_visible_in_tree():
+		_swipe_bench.cancel()
+
+func _bench_pointer(owner: int, key: int, pixel: Vector2, press_edge: bool) -> bool:
+	if press_edge and _swipe_bench.handle_press(pixel):
+		return true
+	if not _swipe_bench.is_active():
+		return false
+	if press_edge and _swipe_owner == 0 and key >= KEY_A and key <= KEY_Z \
+			and not _swipe_bench.is_busy() and not _swipe_bench.current_prompt().is_empty():
+		_swipe_owner = owner
+		_swipe.begin(key, pixel)
+	return true
+
+func _bench_decode_futo(path: PackedVector2Array, _start_key: int, done: Callable) -> void:
+	_bench_futo_ticket = _submit_futo(path)
+	if _bench_futo_ticket <= 0:
+		done.call(null)
+	else:
+		_bench_futo_done = done
+
+func _bench_cancel_futo() -> void:
+	_bench_futo_ticket = 0
+	_bench_futo_done = Callable()
+
+func _poll_bench_futo() -> void:
+	if _bench_futo_ticket <= 0:
+		return
+	var reply: String = _futo_app.takeFutoSwipe(_bench_futo_ticket)
+	if reply == ".":
+		return
+	var done := _bench_futo_done
+	_bench_cancel_futo()
+	done.call(reply.split("	", false) if _futo_app.futoSwipeStatus() == 1 else null)
 
 func _swipe_footer_button(at: Vector2, width: int) -> Button:
 	var button := Button.new()
@@ -353,7 +406,7 @@ func _update_swipe_hint(message := "") -> void:
 	_swipe_hint.visible = _replacement.is_empty()
 	_swipe_toggle.text = tr("Swipe: On") if _swipe_enabled else tr("Swipe: Off")
 	_swipe_hint.text = message if not message.is_empty() else (
-		(tr("Hold trigger and trace a word · Powered by FUTO Swipe") if _futo_request else tr("Hold trigger and trace a word · English")) if _swipe_enabled else tr("Tap letters to type · suggestions appear here"))
+		(tr("Hold trigger and trace a word · Powered by FUTO Swipe") if _futo_app else tr("Hold trigger and trace a word · English")) if _swipe_enabled else tr("Tap letters to type · suggestions appear here"))
 
 func _try_swipe_press(owner: int, key_code: int, pixel_pos: Vector2) -> bool:
 	_cancel_futo()
@@ -400,13 +453,18 @@ func cancel_swipe() -> void:
 	_swipe_trail.clear_points()
 	_update_swipe_hint()
 
-func update_swipe(owner: int, pixel_pos: Vector2, pressed: bool) -> void:
+func is_swipe_release_on_letter(pixel_pos: Vector2) -> bool:
+	var key := _key_from_pos(pixel_pos)
+	return key >= KEY_A and key <= KEY_Z
+
+func update_swipe(owner: int, pixel_pos: Vector2, pressed: bool, controller: XRController3D = null) -> void:
 	if not owns_swipe(owner):
 		return
-	if not visible or _swipe_browser != _focused_browser() or _swipe_streaming != main.is_streaming:
+	if not visible or (not _swipe_bench.is_active() and
+			(_swipe_browser != _focused_browser() or _swipe_streaming != main.is_streaming)):
 		cancel_swipe()
 		return
-	if not _swipe_bounds.has_point(pixel_pos):
+	if not _swipe_bounds.has_point(pixel_pos) or (not pressed and not is_swipe_release_on_letter(pixel_pos)):
 		# Keep pointer ownership until release, but never type when it ends
 		# off the alphabet (including outside the keyboard or over the trackpad).
 		if not pressed:
@@ -419,16 +477,18 @@ func update_swipe(owner: int, pixel_pos: Vector2, pressed: bool) -> void:
 		return
 	var start_key := _swipe.start_key
 	var was_swipe := _swipe.moved
-	if was_swipe and _futo_request:
-		var points: Array = []
-		for point in _swipe.points:
-			points.append(_futo_point(point))
-		var stroke := _swipe.duplicate_stroke()
-		var browser := _swipe_browser
-		var streaming := _swipe_streaming
+	if _swipe_bench.intercept_stroke(was_swipe, _swipe.points, start_key):
 		cancel_swipe()
-		_request_futo(points, stroke, browser, streaming)
 		return
+	if was_swipe and _futo_app:
+		var stroke := _swipe.duplicate_stroke()
+		var ticket := _submit_futo(stroke.points)
+		if ticket > 0:
+			_futo_pending = {"ticket": ticket, "stroke": stroke, "browser": _swipe_browser,
+				"streaming": _swipe_streaming, "deadline": Time.get_ticks_msec() + FUTO_DEADLINE_MSEC,
+				"controller_id": controller.get_instance_id() if controller else 0}
+			cancel_swipe()
+			return
 	var candidates: Array = _swipe.match_words() if was_swipe else []
 	var shape := _swipe.points.duplicate()
 	cancel_swipe()
@@ -443,33 +503,36 @@ func _futo_point(point: Vector2) -> Array:
 	var relative := (point - _swipe_bounds.position) / _swipe_bounds.size
 	return [0.03 + 0.94 * relative.x, 0.28 + 0.66 * relative.y]
 
-var _futo_callback := Callable()
-
 func _cancel_futo() -> void:
-	if _futo_request and _futo_callback.is_valid():
-		_futo_request.cancel_request()
-		if _futo_request.request_completed.is_connected(_futo_callback):
-			_futo_request.request_completed.disconnect(_futo_callback)
-		_futo_callback = Callable()
+	_futo_pending.clear()
 
-func _request_futo(points: Array, stroke: RefCounted, browser: RefCounted, streaming: bool) -> void:
-	_cancel_futo()
-	_futo_callback = _finish_futo.bind(stroke, browser, streaming)
-	_futo_request.request_completed.connect(_futo_callback, CONNECT_ONE_SHOT)
-	var payload := JSON.stringify({"points": points, "keys": _futo_keys})
-	if _futo_request.request(FUTO_URL, ["Content-Type: application/json"], HTTPClient.METHOD_POST, payload) != OK:
-		_cancel_futo()
-		_commit_candidates(_swipe.match_snapshot(stroke), stroke.points)
+func _submit_futo(path: PackedVector2Array) -> int:
+	if not _futo_app or _futo_app.futoSwipeStatus() != 1:
+		return 0
+	var points: Array = []
+	for point in path:
+		points.append(_futo_point(point))
+	return _futo_app.submitFutoSwipe(JSON.stringify({"points": points, "keys": _futo_keys}))
 
-func _finish_futo(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray, stroke: RefCounted, browser: RefCounted, streaming: bool) -> void:
-	_futo_callback = Callable()
-	if not visible or browser != _focused_browser() or streaming != main.is_streaming:
+func _poll_futo() -> void:
+	if _futo_pending.is_empty():
 		return
-	var candidates: Array = []
-	if result == HTTPRequest.RESULT_SUCCESS and code == 200:
-		var reply = JSON.parse_string(body.get_string_from_utf8())
-		if reply is Dictionary and reply.get("words") is Array:
-			candidates = reply.words
+	if not visible or _futo_pending.browser != _focused_browser() \
+			or _futo_pending.streaming != main.is_streaming or not _target_ready():
+		_cancel_futo()
+		return
+	# The physical controller can change pointer roles once the trigger is up.
+	var controller_id: int = _futo_pending.controller_id
+	if controller_id != 0 and not XRInteraction.controller_pose_valid(instance_from_id(controller_id) as XRController3D):
+		_cancel_futo()
+		return
+	var reply: String = _futo_app.takeFutoSwipe(_futo_pending.ticket)
+	var expired := Time.get_ticks_msec() >= int(_futo_pending.deadline)
+	if reply == "." and not expired:
+		return
+	var stroke: SwipeStroke.Snapshot = _futo_pending.stroke
+	_cancel_futo()
+	var candidates: Array = [] if expired else Array(reply.split("	", false))
 	if candidates.is_empty():
 		candidates = _swipe.match_snapshot(stroke)
 	_commit_candidates(candidates, stroke.points)
@@ -758,7 +821,9 @@ func handle_pointer(pixel_pos: Vector2, clicking: bool, was_clicking: bool, hand
 		_apply_hover_states()
 
 	if owns_swipe(SWIPE_PRIMARY):
-		update_swipe(SWIPE_PRIMARY, pixel_pos, clicking)
+		update_swipe(SWIPE_PRIMARY, pixel_pos, clicking, hand)
+		return
+	if _bench_pointer(SWIPE_PRIMARY, new_key, pixel_pos, clicking and not was_clicking):
 		return
 	if clicking and not was_clicking and _try_swipe_press(SWIPE_PRIMARY, new_key, pixel_pos):
 		return
@@ -799,13 +864,15 @@ func handle_pointer(pixel_pos: Vector2, clicking: bool, was_clicking: bool, hand
 			_on_key_release(kc)
 		_held_keys.clear()
 
-func handle_secondary_key(pixel_pos: Vector2, pressed: bool):
+func handle_secondary_key(pixel_pos: Vector2, pressed: bool, hand: XRController3D = null):
 	if not visible:
 		return
 	if owns_swipe(SWIPE_SECONDARY):
-		update_swipe(SWIPE_SECONDARY, pixel_pos, pressed)
+		update_swipe(SWIPE_SECONDARY, pixel_pos, pressed, hand)
 		return
 	var key_code = _key_from_pos(pixel_pos)
+	if _bench_pointer(SWIPE_SECONDARY, key_code, pixel_pos, pressed):
+		return
 	if pressed and _try_swipe_press(SWIPE_SECONDARY, key_code, pixel_pos):
 		return
 	var ev = InputEventMouseButton.new()
@@ -874,6 +941,8 @@ func _update_tp_hint():
 		_tp_hint_label.add_theme_color_override("font_color", Color(0.45, 0.45, 0.5, 0.4))
 
 func _process(_delta):
+	_poll_futo()
+	_poll_bench_futo()
 	if not _replacement.is_empty() and not _can_replace_swipe():
 		invalidate_swipe_replacement()
 	if not is_visible_in_tree() or not main.is_streaming:

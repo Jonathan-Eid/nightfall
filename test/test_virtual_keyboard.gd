@@ -18,11 +18,20 @@ class Owner extends Node3D:
 class Handover extends RefCounted:
 	func blocks_workspace() -> bool: return true
 
+class LocalFuto extends RefCounted:
+	var reply := "."
+	func futoSwipeStatus() -> int: return 1
+	func submitFutoSwipe(_stroke: String) -> int: return 123
+	func takeFutoSwipe(ticket: int) -> String: return reply if ticket == 123 else ""
+
 func _init():
 	call_deferred("_run")
 
 func _run() -> void:
-	if not _test_swipe_input() or not _test_swipe_correction() or not _test_tap_suggestions():
+	if not _test_local_futo() or not _test_swipe_input() or not _test_swipe_correction() or not _test_tap_suggestions():
+		quit(1)
+		return
+	if not await _test_bench_routing():
 		quit(1)
 		return
 	_test_shortcut_row()
@@ -30,6 +39,101 @@ func _run() -> void:
 	_test_focus_loss()
 	print("All virtual_keyboard tests passed")
 	quit()
+
+func _test_bench_routing() -> bool:
+	var owner := Owner.new()
+	owner.is_streaming = false # The test must not need a text target.
+	root.add_child(owner)
+	var keyboard := VirtualKeyboard.new(owner)
+	owner.add_child(keyboard)
+	keyboard.build()
+	keyboard.show()
+	var toggle := keyboard.find_child("SwipeBenchToggle", true, false) as Button
+	if not toggle or not toggle.is_visible_in_tree():
+		push_error("The floating keyboard must have a visible opt-in Swipe test button")
+		owner.free()
+		return false
+	var bench = toggle.get_parent()
+	bench.set("_capture_path", "user://virtual-keyboard-bench-routing-test.json")
+	var bridge := LocalFuto.new()
+	bridge.reply = "hello"
+	keyboard.set("_futo_app", bridge)
+	var centers := {}
+	for data in keyboard._key_data:
+		centers[data.key] = data.btn.get_rect().get_center()
+	keyboard.handle_secondary_key(toggle.get_rect().get_center(), true)
+	keyboard.handle_secondary_key(toggle.get_rect().get_center(), false)
+	var enabled: bool = bench.is_active()
+	keyboard.handle_pointer(centers[KEY_A], true, false)
+	keyboard.handle_pointer(centers[KEY_A], false, true)
+	keyboard.handle_secondary_key(centers[KEY_SPACE], true)
+	keyboard.handle_secondary_key(centers[KEY_SPACE], false)
+	var no_tap: bool = bench.current_prompt() == "hello" and not keyboard.trackpad_active
+	keyboard.handle_pointer(centers[KEY_H], true, false)
+	for key in [KEY_E, KEY_L, KEY_O]:
+		keyboard.handle_pointer(centers[key], true, true)
+	keyboard.handle_pointer(centers[KEY_O], false, true)
+	for frame in range(100):
+		if not bench.is_busy(): break
+		await create_timer(0.01).timeout
+	var summary: Dictionary = bench.report()
+	var paired: bool = summary.accepted == 1 and summary.paired == 1 and summary.futo.top1 == 1
+	keyboard.hide()
+	var cancelled: bool = not bench.is_active()
+	var success: bool = enabled and no_tap and paired and cancelled and owner.stream_backend.keys.is_empty()
+	if not success:
+		push_error("Bench routing failed: enabled=%s tap_suppressed=%s paired=%s hide_cancelled=%s keys=%s" % [enabled, no_tap, paired, cancelled, owner.stream_backend.keys])
+	owner.free()
+	return success
+
+func _test_local_futo() -> bool:
+	var owner := Owner.new()
+	root.add_child(owner)
+	var keyboard := VirtualKeyboard.new(owner)
+	owner.add_child(keyboard)
+	keyboard.build()
+	keyboard.show()
+	var bridge := LocalFuto.new()
+	keyboard.set("_futo_app", bridge)
+	var centers := {}
+	for data in keyboard._key_data:
+		centers[data.key] = data.btn.get_rect().get_center()
+	var swipe_hello := func():
+		keyboard.handle_pointer(centers[KEY_H], true, false)
+		for key in [KEY_E, KEY_L, KEY_O]:
+			keyboard.handle_pointer(centers[key], true, true)
+		keyboard.handle_pointer(centers[KEY_O], false, true)
+	swipe_hello.call()
+	if not owner.stream_backend.keys.is_empty():
+		push_error("Offline swipe must wait for the on-device reply instead of typing the baseline now")
+		owner.free()
+		return false
+	bridge.reply = "help\thello"
+	keyboard._process(0)
+	var committed: bool = keyboard._swipe_choices[0].text == "help" and owner.stream_backend.keys.size() == 10
+	owner.stream_backend.keys.clear()
+	bridge.reply = "."
+	swipe_hello.call()
+	keyboard.cancel_swipe_input()
+	bridge.reply = "help"
+	keyboard._process(0)
+	var cancelled: bool = owner.stream_backend.keys.is_empty()
+	bridge.reply = ""
+	swipe_hello.call()
+	keyboard._process(0)
+	var fallback: bool = keyboard._swipe_choices[0].text == "hello" and owner.stream_backend.keys.size() == 12
+	owner.stream_backend.keys.clear()
+	bridge.reply = "help"
+	swipe_hello.call()
+	keyboard._futo_pending.deadline = Time.get_ticks_msec()
+	keyboard._process(0)
+	var expired: bool = owner.stream_backend.keys == _keys([KEY_H, KEY_E, KEY_L, KEY_L, KEY_O, KEY_SPACE])
+	if not expired:
+		push_error("A ready FUTO reply at the deadline must fall back to HELLO, got %s" % [owner.stream_backend.keys])
+	owner.free()
+	if not (committed and cancelled and fallback):
+		push_error("Incorrect local FUTO commit=%s cancel=%s fallback=%s" % [committed, cancelled, fallback])
+	return committed and cancelled and fallback and expired
 
 func _test_swipe_input() -> bool:
 	var owner := Owner.new()

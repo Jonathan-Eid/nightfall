@@ -83,7 +83,6 @@ tests=(
 	"test/test_screen_shortcut_bar.gd"
 	"test/test_virtual_keyboard.gd"
 	"test/test_keyboard_autocorrect.gd"
-	"test/test_keyboard_swipe_bench.gd"
 	"test/test_xr_keyboard_trigger_drift.gd"
 	"test/test_pc_display_switch.gd"
 	"test/test_screen_layout.gd"

@@ -206,6 +206,7 @@ public class GodotApp extends GodotActivity {
 		depthEstimator = new DepthEstimator();
 		depthEstimator.initialize(appContext);
 		DiagnosticLog.info("GODOT", "DepthEstimator initialized: " + depthEstimator.isInitialized());
+		HeadsetCameraProbe.register(appContext);
 		usbLinkManager = new UsbLinkManager(appContext);
 		DiagnosticLog.info("GODOT", "UsbLinkManager created, supported=" + UsbLinkManager.isSupported());
 		java.io.File profileDirectory = getExternalFilesDir(null);
@@ -252,6 +253,11 @@ public class GodotApp extends GodotActivity {
 			fos.close();
 		} catch (Exception ignored) {}
 	}
+
+	public static String startHeadsetCameraProbe(float seconds, int size, int stills) {
+		return HeadsetCameraProbe.start(appContext, seconds, size, stills);
+	}
+	public static String headsetCameraProbeStatus() { return HeadsetCameraProbe.status(); }
 
 	public static String exportDiagnostics() {
 		if (appContext == null) return "ERROR: Nightfall context unavailable";

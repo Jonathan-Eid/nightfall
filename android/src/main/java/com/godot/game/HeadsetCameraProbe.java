@@ -179,6 +179,7 @@ public final class HeadsetCameraProbe {
 		final long[] first = {0}, last = {0};
 		final int[] delivered = {0}, saved = {0};
 		final long[] latencyNs = {0};
+		final boolean[] reported = {false};
 		final long stillEveryNs = (long) (seconds * 1e9 / Math.max(1, stills));
 		reader.setOnImageAvailableListener(r -> {
 			Image image = r.acquireNextImage();
@@ -197,7 +198,8 @@ public final class HeadsetCameraProbe {
 					synchronized (meta) { meta.getJSONArray("frames").put(f); }
 					saved[0]++;
 				}
-				if (timeUp && delivered[0] > 1 && last[0] != Long.MIN_VALUE) {
+				if (timeUp && delivered[0] > 1 && !reported[0]) {
+					reported[0] = true;
 					double fps = (delivered[0] - 1) / ((ts - first[0]) / 1e9);
 					double lat = latencyNs[0] / 1e6 / delivered[0];
 					synchronized (meta) {
@@ -205,7 +207,6 @@ public final class HeadsetCameraProbe {
 					}
 					say(side + ": " + delivered[0] + " frames, " + String.format("%.1f", fps) + " fps, receipt latency "
 							+ String.format("%.1f", lat) + " ms");
-					last[0] = Long.MIN_VALUE;
 					cameraDone();
 				}
 			} catch (Exception error) {

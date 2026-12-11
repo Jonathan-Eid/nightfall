@@ -1,0 +1,716 @@
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/compositor/multi/comp_multi_compositor.c b/src/xrt/compositor/multi/comp_multi_compositor.c
+--- a/src/xrt/compositor/multi/comp_multi_compositor.c	2026-10-17 09:21:27.000000000 -0400
++++ b/src/xrt/compositor/multi/comp_multi_compositor.c	2026-12-10 18:44:13.235719557 -0500
+@@ -31,6 +31,9 @@
+ #include <stdarg.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include "/tests/monado_image_lease.h"
++#include "/tests/monado_probe_paths.h"
++#include "/tests/monado_session_events.h"
+ 
+ #ifdef XRT_GRAPHICS_SYNC_HANDLE_IS_FD
+ #include <unistd.h>
+@@ -63,6 +66,7 @@
+ 	}
+ 
+ 	for (size_t i = 0; i < slot->layer_count; i++) {
++		meteor_projection_image_lease(&slot->layers[i].data, slot->layers[i].xscs, false);
+ 		for (size_t k = 0; k < ARRAY_SIZE(slot->layers[i].xscs); k++) {
+ 			xrt_swapchain_reference(&slot->layers[i].xscs[k], NULL);
+ 		}
+@@ -482,6 +486,7 @@
+ 		multi_system_compositor_update_session_status(mc->msc, true);
+ 		mc->state.session_active = true;
+ 		mc->state.session_view_type = info->view_type;
++		meteor_session_event(mc->meteor_session_id, "begun");
+ 	}
+ 
+ 	return XRT_SUCCESS;
+@@ -498,6 +503,7 @@
+ 	if (mc->state.session_active) {
+ 		multi_system_compositor_update_session_status(mc->msc, false);
+ 		mc->state.session_active = false;
++		meteor_session_event(mc->meteor_session_id, "ended");
+ 	}
+ 
+ 	return XRT_SUCCESS;
+@@ -514,6 +520,17 @@
+ 	COMP_TRACE_MARKER();
+ 
+ 	struct multi_compositor *mc = multi_compositor(xc);
++	static bool meteor_engine_exit_sent = false;
++	if (getenv("METEOR_XR_ENGINE_FIXTURE") && !meteor_engine_exit_sent) {
++		FILE *request = fopen(meteor_probe_path("engine-request-exit"), "r");
++		if (request) {
++			fclose(request);
++			union xrt_session_event event = {.type = XRT_SESSION_EVENT_REQUEST_EXIT};
++			if (multi_compositor_push_event(mc, &event) != XRT_SUCCESS) abort();
++			meteor_engine_exit_sent = true;
++			fprintf(stderr, "METEOR_ENGINE_EXIT_REQUESTED\n");
++		}
++	}
+ 	int64_t now_ns = os_monotonic_get_ns();
+ 	os_mutex_lock(&mc->msc->list_and_timing_lock);
+ 
+@@ -670,6 +687,7 @@
+ 		xrt_swapchain_reference(&mc->progress.layers[index].xscs[i], xsc[i]);
+ 	}
+ 	mc->progress.layers[index].data = *data;
++	meteor_projection_image_lease(data, mc->progress.layers[index].xscs, true);
+ 
+ 	return XRT_SUCCESS;
+ }
+@@ -691,6 +709,7 @@
+ 		xrt_swapchain_reference(&mc->progress.layers[index].xscs[i + data->view_count], d_xsc[i]);
+ 	}
+ 	mc->progress.layers[index].data = *data;
++	meteor_projection_image_lease(data, mc->progress.layers[index].xscs, true);
+ 
+ 	return XRT_SUCCESS;
+ }
+@@ -707,6 +726,7 @@
+ 	mc->progress.layers[index].xdev = xdev;
+ 	xrt_swapchain_reference(&mc->progress.layers[index].xscs[0], xsc);
+ 	mc->progress.layers[index].data = *data;
++	meteor_projection_image_lease(data, mc->progress.layers[index].xscs, true);
+ 
+ 	return XRT_SUCCESS;
+ }
+@@ -739,6 +759,7 @@
+ 	mc->progress.layers[index].xdev = xdev;
+ 	xrt_swapchain_reference(&mc->progress.layers[index].xscs[0], xsc);
+ 	mc->progress.layers[index].data = *data;
++	meteor_projection_image_lease(data, mc->progress.layers[index].xscs, true);
+ 
+ 	return XRT_SUCCESS;
+ }
+@@ -771,6 +792,7 @@
+ 	mc->progress.layers[index].xdev = xdev;
+ 	xrt_swapchain_reference(&mc->progress.layers[index].xscs[0], xsc);
+ 	mc->progress.layers[index].data = *data;
++	meteor_projection_image_lease(data, mc->progress.layers[index].xscs, true);
+ 
+ 	return XRT_SUCCESS;
+ }
+@@ -884,6 +906,7 @@
+ 
+ 	struct multi_compositor *mc = multi_compositor(xc);
+ 
++	meteor_session_event(mc->meteor_session_id, "destroyed");
+ 	if (mc->state.session_active) {
+ 		multi_system_compositor_update_session_status(mc->msc, false);
+ 		mc->state.session_active = false;
+@@ -1064,5 +1087,6 @@
+ 
+ 	*out_xcn = &mc->base;
+ 
++	mc->meteor_session_id = meteor_session_event(0, "created");
+ 	return XRT_SUCCESS;
+ }
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/compositor/multi/comp_multi_private.h b/src/xrt/compositor/multi/comp_multi_private.h
+--- a/src/xrt/compositor/multi/comp_multi_private.h	2026-10-17 09:21:27.000000000 -0400
++++ b/src/xrt/compositor/multi/comp_multi_private.h	2026-12-10 18:44:13.235567565 -0500
+@@ -105,6 +105,7 @@
+ struct multi_compositor
+ {
+ 	struct xrt_compositor_native base;
++	uint64_t meteor_session_id;
+ 
+ 	// Client info.
+ 	struct xrt_session_info xsi;
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/compositor/multi/comp_multi_system.c b/src/xrt/compositor/multi/comp_multi_system.c
+--- a/src/xrt/compositor/multi/comp_multi_system.c	2026-10-17 09:21:27.000000000 -0400
++++ b/src/xrt/compositor/multi/comp_multi_system.c	2026-12-10 18:44:13.217200777 -0500
+@@ -589,9 +589,15 @@
+ 		// Make sure that the clients doesn't go away while we transfer layers.
+ 		os_mutex_lock(&msc->list_and_timing_lock);
+ 		transfer_layers_locked(msc, predicted_display_time_ns, frame_id);
+-		os_mutex_unlock(&msc->list_and_timing_lock);
+-
+-		xrt_comp_layer_commit(xc, XRT_GRAPHICS_SYNC_HANDLE_INVALID);
++		if (getenv("METEOR_NVENC_BRIDGE")) {
++			// Diagnostic synchronous capture: keep delivered slots/leases alive
++			// through GPU consumption, including concurrent client teardown.
++			xrt_comp_layer_commit(xc, XRT_GRAPHICS_SYNC_HANDLE_INVALID);
++			os_mutex_unlock(&msc->list_and_timing_lock);
++		} else {
++			os_mutex_unlock(&msc->list_and_timing_lock);
++			xrt_comp_layer_commit(xc, XRT_GRAPHICS_SYNC_HANDLE_INVALID);
++		}
+ 
+ 		// Re-lock the thread for check in while statement.
+ 		os_thread_helper_lock(&msc->oth);
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/compositor/null/null_compositor.c b/src/xrt/compositor/null/null_compositor.c
+--- a/src/xrt/compositor/null/null_compositor.c	2026-10-17 09:21:27.000000000 -0400
++++ b/src/xrt/compositor/null/null_compositor.c	2026-12-10 18:44:13.237828762 -0500
+@@ -27,6 +27,7 @@
+ #include "util/u_trace_marker.h"
+ 
+ #include "util/comp_vulkan.h"
++#include "/tests/monado_server_capture.h"
+ 
+ #include "multi/comp_multi_interface.h"
+ #include "xrt/xrt_compositor.h"
+@@ -106,6 +107,10 @@
+ static const char *optional_device_extensions[] = {
+     VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, //
+     VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME,   //
++#ifdef XRT_GRAPHICS_BUFFER_HANDLE_IS_FD
++    VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
++    VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
++#endif
+ 
+ // Platform version of "external_fence" and "external_semaphore"
+ #if defined(XRT_GRAPHICS_SYNC_HANDLE_IS_FD)      // Optional
+@@ -370,6 +375,7 @@
+ {
+ 	struct null_compositor *c = null_compositor(xc);
+ 	NULL_DEBUG(c, "END_SESSION");
++	meteor_encoder_shutdown();
+ 
+ 	/*
+ 	 * No logic needed here for the null compositor, if using the null
+@@ -499,7 +505,16 @@
+ 
+ 	// If you are using the system/multi-compositor (multiple client module), your native compositor
+ 	// can just unref the sync handle. Otherwise please use it.
++	// Fail through the owning supervisor, never abort the compositor process.
++	bool meteor_pending_sync = xrt_graphics_sync_handle_is_valid(sync_handle);
+ 	u_graphics_sync_unref(&sync_handle);
++	if (meteor_pending_sync || !meteor_capture_layer(c)) {
++		meteor_capture_describe(c);
++		fprintf(stderr, "METEOR_CAPTURE_FAILED reason=%s\n", meteor_pending_sync ? "pending_sync" : "capture_rejected");
++		FILE *failure = fopen(meteor_probe_path("capture-failed"), "w");
++		if (failure) { fputs("Meteor compositor capture failed; see service.log\n", failure); fclose(failure); }
++		return XRT_ERROR_COMPOSITOR_NOT_SUPPORTED;
++	}
+ 
+ 	/*
+ 	 * Time keeping needed to keep the pacer happy.
+@@ -533,6 +548,7 @@
+ 	struct vk_bundle *vk = get_vk(c);
+ 
+ 	NULL_DEBUG(c, "NULL_COMP_DESTROY");
++	meteor_encoder_shutdown();
+ 
+ 	// Make sure we don't have anything to destroy.
+ 	comp_swapchain_shared_garbage_collect(&c->base.cscs);
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/compositor/util/comp_swapchain.c b/src/xrt/compositor/util/comp_swapchain.c
+--- a/src/xrt/compositor/util/comp_swapchain.c	2026-10-17 09:21:27.000000000 -0400
++++ b/src/xrt/compositor/util/comp_swapchain.c	2026-12-10 18:44:13.217401426 -0500
+@@ -28,6 +28,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <errno.h>
++#include "/tests/monado_wait_diagnostics.h"
+ 
+ 
+ /*
+@@ -94,7 +95,6 @@
+ 
+ 	sc->images[index].use_count--;
+ 	if (sc->images[index].use_count == 0) {
+-		os_mutex_unlock(&sc->images[index].use_mutex);
+ 		pthread_cond_broadcast(&sc->images[index].use_cond);
+ 	}
+ 
+@@ -141,11 +141,13 @@
+ 	         index, sc->images[index].use_count, start_wait_rt, end_wait_rt);
+ 
+ 	int ret = 0;
++	meteor_swapchain_wait_diagnostic(sc,index,sc->images[index].use_count,0,0);
+ 	while (sc->images[index].use_count > 0) {
+ 		// use pthread_cond_timedwait to implement timeout behavior
+ 		ret = pthread_cond_timedwait(&sc->images[index].use_cond, &sc->images[index].use_mutex.mutex, &spec);
+ 
+ 		int64_t now_rt = os_realtime_get_ns();
++		meteor_swapchain_wait_diagnostic(sc,index,sc->images[index].use_count,now_rt-start_wait_rt,ret);
+ 		double diff = time_ns_to_ms_f(now_rt - start_wait_rt);
+ 
+ 		if (ret == 0) {
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/drivers/simulated/simulated_controller.c b/src/xrt/drivers/simulated/simulated_controller.c
+--- a/src/xrt/drivers/simulated/simulated_controller.c	2026-10-17 09:21:27.000000000 -0400
++++ b/src/xrt/drivers/simulated/simulated_controller.c	2026-12-10 18:44:13.234449152 -0500
+@@ -26,6 +26,7 @@
+ 
+ #include <stdio.h>
+ #include <assert.h>
++#include "/tests/monado_controller_dispatch.h"
+ 
+ 
+ /*
+@@ -37,6 +38,7 @@
+ struct simulated_device
+ {
+ 	struct xrt_device base;
++	struct meteor_controller_bridge meteor;
+ 
+ 	struct xrt_pose center;
+ 
+@@ -81,10 +83,20 @@
+  *
+  */
+ 
++static xrt_result_t
++meteor_device_set_output(struct xrt_device *xdev, enum xrt_output_name name, const struct xrt_output_value *value)
++{
++	struct meteor_controller_bridge *b = &simulated_device(xdev)->meteor;
++	if (b->haptic && name == XRT_OUTPUT_NAME_TOUCH_HAPTIC && value->type == XRT_OUTPUT_VALUE_TYPE_VIBRATION)
++		b->haptic(b->hand, value->vibration.amplitude, value->vibration.duration_ns);
++	return XRT_SUCCESS;
++}
++
+ static void
+ simulated_device_destroy(struct xrt_device *xdev)
+ {
+ 	struct simulated_device *sd = simulated_device(xdev);
++	meteor_controller_release(&sd->meteor);
+ 
+ 	// Remove the variable tracking.
+ 	u_var_remove_root(sd);
+@@ -98,6 +110,7 @@
+ {
+ 	struct simulated_device *sd = simulated_device(xdev);
+ 
++	if (meteor_controller_update(&sd->meteor, xdev)) return XRT_SUCCESS;
+ 	uint64_t now = os_monotonic_get_ns();
+ 
+ 	// TODO refactor those loops into one
+@@ -126,6 +139,7 @@
+ {
+ 	struct simulated_device *sd = simulated_device(xdev);
+ 
++	if (meteor_controller_pose(&sd->meteor, name, at_timestamp_ns, out_relation)) return XRT_SUCCESS;
+ 	switch (name) {
+ 	case XRT_INPUT_SIMPLE_GRIP_POSE:
+ 	case XRT_INPUT_SIMPLE_AIM_POSE: CHECK_THAT_NAME_IS_AND_ERROR(XRT_DEVICE_SIMPLE_CONTROLLER); break;
+@@ -313,6 +327,14 @@
+ 	uint32_t binding_profile_count = 0;
+ 
+ 	switch (name) {
++	case XRT_DEVICE_TOUCH_CONTROLLER:
++		name_str = "Meteor Touch (partial)";
++		input_count = ARRAY_SIZE(meteor_touch_inputs);
++		output_count = ARRAY_SIZE(meteor_touch_outputs);
++		inputs = meteor_touch_inputs;
++		outputs = meteor_touch_outputs;
++		handedness = device_type_to_printable_handedness(type);
++		break;
+ 	case XRT_DEVICE_SIMPLE_CONTROLLER:
+ 		name_str = "Simple";
+ 		input_count = ARRAY_SIZE(simple_inputs_array);
+@@ -347,7 +369,12 @@
+ 
+ 	// Allocate.
+ 	struct simulated_device *sd = U_DEVICE_ALLOCATE(struct simulated_device, flags, input_count, output_count);
++	if (!meteor_controller_initialize(&sd->meteor, name, type)) {
++		fprintf(stderr,"METEOR_CONTROLLER_FAILED initialization\n");
++		u_device_free(&sd->base); return NULL;
++	}
+ 	u_device_populate_function_pointers(&sd->base, simulated_device_get_tracked_pose, simulated_device_destroy);
++	if (sd->meteor.haptic) sd->base.set_output = meteor_device_set_output;
+ 	sd->base.update_inputs = simulated_device_update_inputs;
+ 	sd->base.tracking_origin = origin;
+ 	sd->base.supported.orientation_tracking = true;
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/drivers/simulated/simulated_hmd.c b/src/xrt/drivers/simulated/simulated_hmd.c
+--- a/src/xrt/drivers/simulated/simulated_hmd.c	2026-10-17 09:21:27.000000000 -0400
++++ b/src/xrt/drivers/simulated/simulated_hmd.c	2026-12-10 18:44:13.216828601 -0500
+@@ -22,10 +22,12 @@
+ #include "util/u_pretty_print.h"
+ #include "util/u_time.h"
+ #include "util/u_var.h"
++#include "util/u_visibility_mask.h"
+ 
+ #include "simulated_interface.h"
+ 
+ #include <stdio.h>
++#include "/tests/monado_tracking_dispatch.h"
+ 
+ 
+ /*
+@@ -42,6 +44,7 @@
+ struct simulated_hmd
+ {
+ 	struct xrt_device base;
++	struct meteor_tracking_bridge meteor_tracking;
+ 
+ 	struct xrt_pose pose;
+ 	struct xrt_pose center;
+@@ -79,6 +82,7 @@
+ {
+ 	struct simulated_hmd *dh = simulated_hmd(xdev);
+ 
++	meteor_tracking_release(&dh->meteor_tracking);
+ 	// Remove the variable tracking.
+ 	u_var_remove_root(dh);
+ 
+@@ -98,6 +102,8 @@
+ 		return XRT_ERROR_INPUT_UNSUPPORTED;
+ 	}
+ 
++	if (meteor_tracking_relation(&hmd->meteor_tracking, at_timestamp_ns, out_relation)) return XRT_SUCCESS;
++
+ 	const double time_s = time_ns_to_s(at_timestamp_ns - hmd->created_ns);
+ 	const double d = hmd->diameter_m;
+ 	const double d2 = d * 2;
+@@ -180,6 +186,39 @@
+  *
+  */
+ 
++static xrt_result_t
++simulated_meteor_view_poses(struct xrt_device *xdev,
++                            const struct xrt_vec3 *default_eye_relation,
++                            int64_t at_timestamp_ns,
++                            enum xrt_view_type view_type,
++                            uint32_t view_count,
++                            struct xrt_space_relation *out_head_relation,
++                            struct xrt_fov *out_fovs,
++                            struct xrt_pose *out_poses)
++{
++	xrt_result_t result = u_device_get_view_poses(xdev, default_eye_relation, at_timestamp_ns,
++	                                               view_type, view_count, out_head_relation, out_fovs, out_poses);
++	if (result == XRT_SUCCESS && view_count == 2) {
++		meteor_tracking_eye_geometry(&simulated_hmd(xdev)->meteor_tracking, xdev, out_fovs, out_poses);
++	}
++	return result;
++}
++
++static xrt_result_t
++simulated_meteor_visibility_mask(struct xrt_device *xdev,
++                                enum xrt_visibility_mask_type type,
++                                uint32_t view_index,
++                                struct xrt_visibility_mask **out_mask)
++{
++	// Monado's default mask maps y onto (-up, -down), upside down from OpenXR's +y up.
++	// The Quest sees further down than up, so the mask sat too high and hid a strip
++	// along the bottom (Moss). The octagon is symmetric: a mirrored FOV places it right.
++	struct xrt_fov fov = xdev->hmd->distortion.fov[view_index];
++	const float up = fov.angle_up; fov.angle_up = -fov.angle_down; fov.angle_down = -up;
++	u_visibility_mask_get_default(type, &fov, out_mask);
++	return *out_mask != NULL ? XRT_SUCCESS : XRT_ERROR_ALLOCATION;
++}
++
+ enum u_logging_level
+ simulated_log_level(void)
+ {
+@@ -243,6 +282,17 @@
+ 		return NULL;
+ 	}
+ 
++	if (!meteor_tracking_initialize(&hmd->meteor_tracking, &hmd->base)) {
++		fprintf(stderr, "METEOR_TRACKING_FAILED initialization (no simulated fallback)\n");
++		simulated_hmd_destroy(&hmd->base);
++		return NULL;
++	}
++	if (hmd->meteor_tracking.has_optics) {
++		hmd->base.get_visibility_mask = simulated_meteor_visibility_mask;
++		hmd->base.get_view_poses = simulated_meteor_view_poses;
++		meteor_tracking_eye_geometry(&hmd->meteor_tracking, &hmd->base, NULL, NULL);
++	}
++
+ 	// Setup variable tracker.
+ 	u_var_add_root(hmd, "Simulated HMD", true);
+ 	u_var_add_pose(hmd, &hmd->pose, "pose");
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/ipc/server/ipc_server_mainloop_linux.c b/src/xrt/ipc/server/ipc_server_mainloop_linux.c
+--- a/src/xrt/ipc/server/ipc_server_mainloop_linux.c	2026-10-17 09:21:27.000000000 -0400
++++ b/src/xrt/ipc/server/ipc_server_mainloop_linux.c	2026-12-10 18:44:13.239030683 -0500
+@@ -26,6 +26,7 @@
+ 
+ #include "shared/ipc_shmem.h"
+ #include "server/ipc_server.h"
++#include "meteor_xr_listen_fd.h"
+ 
+ #include <stdlib.h>
+ #include <unistd.h>
+@@ -158,7 +159,20 @@
+ 	int ret;
+ 	ml->listen_socket = -1;
+ 
+-	ret = get_systemd_socket(ml, &fd);
++	const char *meteor_fd = getenv("METEOR_XR_LISTEN_FD");
++	if (meteor_fd != NULL) {
++		fd = meteor_xr_listen_fd(meteor_fd);
++		unsetenv("METEOR_XR_LISTEN_FD");
++		if (fd < 0) {
++			U_LOG_E("Invalid Meteor activation listener");
++			return -1;
++		}
++		fprintf(stderr, "METEOR_XR_LISTENER_ADOPTED\n");
++		ml->launched_by_socket = true;
++		ret = 0;
++	} else {
++		ret = get_systemd_socket(ml, &fd);
++	}
+ 	if (ret < 0) {
+ 		return ret;
+ 	}
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/ipc/server/meteor_xr_listen_fd.h b/src/xrt/ipc/server/meteor_xr_listen_fd.h
+--- a/src/xrt/ipc/server/meteor_xr_listen_fd.h	1969-12-31 19:00:00.000000000 -0500
++++ b/src/xrt/ipc/server/meteor_xr_listen_fd.h	2026-12-10 18:44:13.240030634 -0500
+@@ -0,0 +1,43 @@
++/* SPDX-License-Identifier: MIT
++ * Explicit Meteor socket activation; no dependency on systemd. Returns a
++ * duplicated, close-on-exec listener owned by the runtime, or -1 on error.
++ */
++#pragma once
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stdlib.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++static int
++meteor_xr_listen_fd(const char *value)
++{
++    if (!value || !*value) { errno = EINVAL; return -1; }
++    for (const char *p = value; *p; ++p) {
++        if (*p < '0' || *p > '9') { errno = EINVAL; return -1; }
++    }
++    char *end = NULL;
++    errno = 0;
++    long parsed = strtol(value, &end, 10);
++    if (errno || *end || parsed < 3 || parsed > INT_MAX) { errno = EINVAL; return -1; }
++    int fd = (int)parsed, accepting = 0, type = 0;
++    socklen_t size = sizeof(accepting);
++    if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &accepting, &size) || !accepting) {
++        errno = EINVAL; return -1;
++    }
++    size = sizeof(type);
++    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) || type != SOCK_STREAM) {
++        errno = EINVAL; return -1;
++    }
++    struct sockaddr_un address;
++    size = sizeof(address);
++    if (getsockname(fd, (struct sockaddr *)&address, &size) || address.sun_family != AF_UNIX) {
++        errno = EINVAL; return -1;
++    }
++    int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
++    if (copy < 0) { return -1; }
++    close(fd);
++    return copy;
++}
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/state_trackers/oxr/oxr_session_frame_end.c b/src/xrt/state_trackers/oxr/oxr_session_frame_end.c
+--- a/src/xrt/state_trackers/oxr/oxr_session_frame_end.c	2026-10-17 09:21:27.000000000 -0400
++++ b/src/xrt/state_trackers/oxr/oxr_session_frame_end.c	2026-12-10 18:44:13.236788344 -0500
+@@ -32,6 +32,7 @@
+ #include "oxr_api_verify.h"
+ #include "oxr_chain.h"
+ #include "oxr_xret.h"
++#include "/tests/meteor_layer_policy.h"
+ #include "oxr_roles.h"
+ 
+ #include <stdio.h>
+@@ -1915,6 +1916,12 @@
+ 	/*
+ 	 * Done verifying.
+ 	 */
++	const char *meteor_rejection = meteor_layer_policy(frameEndInfo);
++	if (meteor_rejection) {
++		return oxr_error(log, XR_ERROR_LAYER_INVALID,
++		                 "METEOR_LAYER_REJECT reason=%s layers=%u", meteor_rejection,
++		                 frameEndInfo->layerCount);
++	}
+ 
+ 	// Do state change if needed.
+ 	do_synchronize_state_change(log, sess, now_xr);
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/targets/common/monado_vut_waist.h b/src/xrt/targets/common/monado_vut_waist.h
+--- a/src/xrt/targets/common/monado_vut_waist.h	1969-12-31 19:00:00.000000000 -0500
++++ b/src/xrt/targets/common/monado_vut_waist.h	2026-12-10 18:44:13.256029852 -0500
+@@ -0,0 +1,160 @@
++/* SPDX-License-Identifier: MIT */
++/* Included by the pinned Monado simulated system builder, service-side only. */
++#pragma once
++
++#include "xrt/xrt_device.h"
++#include "os/os_time.h"
++#include "util/u_device.h"
++
++#include <errno.h>
++#include <math.h>
++#include <pthread.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++/* Linux x86-64: little-endian uints and IEEE-754 float32, no implicit padding. */
++struct vut_packet_v1 {
++    char magic[4]; /* VUTP */
++    uint16_t version, bytes;
++    uint64_t sample_ns; /* Host CLOCK_MONOTONIC, not a sensor's local clock. */
++    uint32_t flags;     /* bit 0: 6DoF tracked; bits 1-2: provenance (0 real, 2 synthetic, 4 replay) */
++    uint32_t role;      /* 1: waist */
++    float p[3], q[4];   /* metres, xyzw, already in Meteor tracking-origin coordinates */
++    uint32_t reserved;
++};
++_Static_assert(sizeof(struct vut_packet_v1) == 56, "pose protocol size");
++_Static_assert(offsetof(struct vut_packet_v1, p) == 24, "pose protocol layout");
++#define VUT_MAX_AGE_NS UINT64_C(250000000)
++/* Provenance is fixed per service by VUT_TRACKER_SOURCE and must match every packet. */
++#define VUT_FLAG_TRACKED 1u
++#define VUT_PROVENANCE_MASK 6u
++#define VUT_PROVENANCE_REAL 0u
++#define VUT_PROVENANCE_SYNTHETIC 2u
++#define VUT_PROVENANCE_REPLAY 4u /* recorded trajectory played back; never live hardware */
++#define VUT_MAX_FUTURE_NS UINT64_C(5000000)
++
++struct vut_waist {
++    struct xrt_device base;
++    int fd;
++    uint32_t provenance;
++    pthread_mutex_t lock;
++    struct vut_packet_v1 latest;
++    char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
++    ino_t socket_inode;
++    dev_t socket_fs;
++};
++
++static bool
++vut_packet_valid(const struct vut_waist *v, const struct vut_packet_v1 *p, uint64_t now)
++{
++    if (memcmp(p->magic, "VUTP", 4) != 0 || p->version != 1 || p->bytes != sizeof(*p) ||
++        (p->flags & ~(VUT_FLAG_TRACKED | VUT_PROVENANCE_MASK)) ||
++        (p->flags & VUT_PROVENANCE_MASK) != v->provenance || p->role != 1 || p->reserved ||
++        p->sample_ns <= v->latest.sample_ns || p->sample_ns > now + VUT_MAX_FUTURE_NS ||
++        (now > p->sample_ns && now - p->sample_ns > VUT_MAX_AGE_NS)) return false;
++    if (!(p->flags & VUT_FLAG_TRACKED)) return true;
++    for (size_t i = 0; i < 3; ++i) if (!isfinite(p->p[i])) return false;
++    float norm = 0;
++    for (size_t i = 0; i < 4; ++i) norm += p->q[i] * p->q[i];
++    return isfinite(norm) && fabsf(norm - 1.0f) <= 0.02f;
++}
++
++static xrt_result_t
++vut_waist_pose(struct xrt_device *xdev, enum xrt_input_name name, int64_t at_ns,
++               struct xrt_space_relation *out)
++{
++    (void)at_ns; /* Proof of transport, not a prediction or history implementation. */
++    struct vut_waist *v = (struct vut_waist *)xdev;
++    *out = (struct xrt_space_relation){.pose = XRT_POSE_IDENTITY};
++    if (name != XRT_INPUT_VIVE_TRACKER_GRIP_POSE) return XRT_ERROR_INPUT_UNSUPPORTED;
++    pthread_mutex_lock(&v->lock);
++    uint64_t now = os_monotonic_get_ns();
++    for (unsigned i = 0; i < 64; ++i) {
++        struct vut_packet_v1 p;
++        ssize_t n = recv(v->fd, &p, sizeof(p), MSG_TRUNC | MSG_DONTWAIT);
++        if (n < 0) break;
++        if (n == sizeof(p) && vut_packet_valid(v, &p, now)) v->latest = p;
++    }
++    struct vut_packet_v1 p = v->latest;
++    pthread_mutex_unlock(&v->lock);
++    if (!(p.flags & VUT_FLAG_TRACKED) || (now > p.sample_ns && now - p.sample_ns > VUT_MAX_AGE_NS)) return XRT_SUCCESS;
++    out->pose.position = (struct xrt_vec3){p.p[0], p.p[1], p.p[2]};
++    float inv = 1.0f / sqrtf(p.q[0]*p.q[0]+p.q[1]*p.q[1]+p.q[2]*p.q[2]+p.q[3]*p.q[3]);
++    out->pose.orientation = (struct xrt_quat){p.q[0]*inv, p.q[1]*inv, p.q[2]*inv, p.q[3]*inv};
++    out->relation_flags = XRT_SPACE_RELATION_ORIENTATION_VALID_BIT | XRT_SPACE_RELATION_POSITION_VALID_BIT |
++                          XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
++    return XRT_SUCCESS;
++}
++
++static void
++vut_waist_destroy(struct xrt_device *xdev)
++{
++    struct vut_waist *v = (struct vut_waist *)xdev;
++    struct stat st;
++    /* Only unlink the specific socket this instance bound; never remove an existing one on bind error. */
++    if (lstat(v->path, &st) == 0 && st.st_ino == v->socket_inode && st.st_dev == v->socket_fs)
++        unlink(v->path);
++    close(v->fd);
++    pthread_mutex_destroy(&v->lock);
++    u_device_free(xdev);
++}
++
++static struct xrt_device *
++vut_waist_create(struct xrt_tracking_origin *origin)
++{
++    const char *path = getenv("VUT_TRACKER_SOCKET");
++    if (!path || !*path) return NULL;
++    const char *source = getenv("VUT_TRACKER_SOURCE");
++    const char *serial = getenv("VUT_TRACKER_SERIAL");
++    struct sockaddr_un addr = {.sun_family = AF_UNIX};
++    if (path[0] != '/' || strlen(path) >= sizeof(addr.sun_path) || !source ||
++        (strcmp(source, "synthetic") && strcmp(source, "replay") && strcmp(source, "real")) || !serial || !*serial ||
++        strlen(serial) >= sizeof(((struct xrt_device *)0)->serial)) {
++        fprintf(stderr, "VUT: invalid socket path, source, or serial\n");
++        return NULL;
++    }
++    /* The socket must be in a private, user-owned directory. */
++    char parent[sizeof(addr.sun_path)];
++    strcpy(parent, path);
++    *strrchr(parent, '/') = '\0';
++    struct stat st;
++    if (lstat(parent, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) {
++        fprintf(stderr, "VUT: socket parent must be a private directory owned by this user\n");
++        return NULL;
++    }
++    struct vut_waist *v = U_DEVICE_ALLOCATE(struct vut_waist, 0, 1, 0);
++    if (!v) return NULL;
++    if (pthread_mutex_init(&v->lock, NULL) != 0) { u_device_free(&v->base); return NULL; }
++    strcpy(addr.sun_path, path);
++    v->fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++    if (v->fd < 0 || bind(v->fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || lstat(path, &st) != 0) {
++        fprintf(stderr, "VUT: cannot bind tracker socket: %s\n", strerror(errno));
++        if (v->fd >= 0) close(v->fd);
++        pthread_mutex_destroy(&v->lock);
++        u_device_free(&v->base);
++        return NULL;
++    }
++    strcpy(v->path, path);
++    v->socket_inode = st.st_ino;
++    v->socket_fs = st.st_dev;
++    v->provenance = !strcmp(source, "synthetic") ? VUT_PROVENANCE_SYNTHETIC
++                    : !strcmp(source, "replay")  ? VUT_PROVENANCE_REPLAY
++                                                 : VUT_PROVENANCE_REAL;
++    v->base.name = XRT_DEVICE_VIVE_TRACKER;
++    v->base.device_type = XRT_DEVICE_TYPE_GENERIC_TRACKER;
++    v->base.tracking_origin = origin;
++    v->base.supported.position_tracking = v->base.supported.orientation_tracking = true;
++    v->base.inputs[0].name = XRT_INPUT_VIVE_TRACKER_GRIP_POSE;
++    v->base.inputs[0].active = true;
++    snprintf(v->base.str, sizeof(v->base.str), "SonderGear waist (%s)", source);
++    snprintf(v->base.serial, sizeof(v->base.serial), "%s", serial);
++    u_device_populate_function_pointers(&v->base, vut_waist_pose, vut_waist_destroy);
++    return &v->base;
++}
+diff -ruN '--exclude=__pycache__' '--exclude=*.orig' a/src/xrt/targets/common/target_builder_simulated.c b/src/xrt/targets/common/target_builder_simulated.c
+--- a/src/xrt/targets/common/target_builder_simulated.c	2026-10-17 09:21:27.000000000 -0400
++++ b/src/xrt/targets/common/target_builder_simulated.c	2026-12-10 18:44:13.253306913 -0500
+@@ -21,6 +21,7 @@
+ #include "target_builder_interface.h"
+ 
+ #include "simulated/simulated_interface.h"
++#include "monado_vut_waist.h"
+ 
+ #include <assert.h>
+ 
+@@ -57,6 +58,8 @@
+ 	} else if (strcmp(str, "simple") == 0) {
+ 		name = XRT_DEVICE_SIMPLE_CONTROLLER;
+ 		type = XRT_DEVICE_TYPE_ANY_HAND_CONTROLLER; // Override left/right
++	} else if (strcmp(str, "touch") == 0 && getenv("METEOR_XR_CONTROLLERS")) {
++		name = XRT_DEVICE_TOUCH_CONTROLLER;
+ 	} else if (strcmp(str, "wmr") == 0) {
+ 		name = XRT_DEVICE_WMR_CONTROLLER;
+ 	} else if (strcmp(str, "ml2") == 0) {
+@@ -129,6 +132,13 @@
+ 		xsysd->static_xdevs[xsysd->static_xdev_count++] = right;
+ 	}
+ 
++	struct xrt_device *waist = vut_waist_create(head->tracking_origin);
++	if (waist && xsysd->static_xdev_count < XRT_SYSTEM_MAX_DEVICES) {
++		xsysd->static_xdevs[xsysd->static_xdev_count++] = waist;
++	} else if (waist) {
++		waist->destroy(waist);
++	}
++
+ 	// Assign to role(s).
+ 	tbo->head = head;
+ 	tbo->left = left;

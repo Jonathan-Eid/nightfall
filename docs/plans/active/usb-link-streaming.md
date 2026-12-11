@@ -1,10 +1,21 @@
-# USB Link Streaming (Quest 3)
+# USB Link Streaming (Quest 3 and Quest 2)
 
 > Status: Active. Steps 1-5 validated on Quest 3 against a real Sunshine
 > host: discovery, pairing and streaming over the cable; unplug mid-stream
 > falls back to Wi-Fi and moves back to USB once the host answers over it
 > again. A saved host keeps separate network and USB addresses
 > (`usb_address`) and each request picks USB while the link is up.
+>
+> Validated on **Quest 2** (`1WMHH836CU1026`, build `UP1A.231005.007.A1`)
+> with Wi-Fi off (`wifi_on=0`): `TRANSPORT_USB` is granted,
+> `UsbLinkManager` logs `USB link available`, `usb0` comes up IPv6
+> link-local (`fe80::…/64`), and streaming runs through it —
+> 1280x720@72 at 24 Mbps, Net 2 ms, video tap 1261 frames / 0 incomplete /
+> 0 packets dropped. So this is not Quest 3-only; do not assume a hardware
+> limitation from a `usb0` that reads DOWN — the request is held by the app
+> process and only exists while Nightfall is running, so a quick
+> `ip -br addr show usb0` on an idle headset proves nothing.
+>
 > Host requirements: Sunshine `address_family = both` (the link is IPv6
 > link-local only), and on Linux a NetworkManager profile that brings the
 > USB interface up link-local-only with `ipv6.never-default yes`.
